@@ -239,7 +239,7 @@ jobs:
           python - <<'PY'
           import os, subprocess
           from pathlib import Path
-          root = Path(os.environ['RUNNER_TEMP']) / 'version-e2e-install'
+          root = Path(os.environ['LOCALAPPDATA']) / 'version-e2e-install'
           subprocess.run([os.environ['PACKAGE'], '/S', '/D=' + str(root)], check=True, timeout=480)
           assert (root / 'nowledge-mem.exe').is_file()
           PY
@@ -257,7 +257,7 @@ jobs:
                 --build-attempt "$BUILD_ATTEMPT" --artifact-id "$ARTIFACT_ID"
                 --work "$RUNNER_TEMP/version-e2e" --receipt "receipts/$VERIFY_PLATFORM.json")
           case "$VERIFY_PLATFORM" in
-            win) args+=(--app "$RUNNER_TEMP/version-e2e-install/nowledge-mem.exe") ;;
+            win) args+=(--app "$LOCALAPPDATA/version-e2e-install/nowledge-mem.exe") ;;
             linux-deb) args+=(--app /usr/bin/nowledge-mem) ;;
           esac
           if [[ "$VERIFY_PLATFORM" == linux-* ]]; then
