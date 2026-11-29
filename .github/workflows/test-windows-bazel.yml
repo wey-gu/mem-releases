@@ -66,12 +66,21 @@ jobs:
                 /^name = / { name = $3; next }
                 /^source = / && name == "\"hawdb\"" { print $3 }
               ' nmem-rs/Cargo.lock 2>/dev/null || true)"
-              if [[ "$registry" != '"registry+https://github.com/rust-lang/crates.io-index"' ]]; then
-                echo "::error::Source must pin HawDB as one crates.io package in nmem-rs/Cargo.lock (or, before #7222, as an exact dependency gitlink)." >&2
-                exit 1
+              if [[ "$registry" == '"registry+https://github.com/rust-lang/crates.io-index"' ]]; then
+                echo "mode=registry" >> "$GITHUB_OUTPUT"
+                exit 0
               fi
-              echo "mode=registry" >> "$GITHUB_OUTPUT"
-              exit 0
+              # Upstream-main HawDB pins are exact Git revisions (nowledge-co/mem#11689).
+              # The build script fetches and verifies the checksummed archive itself;
+              # no checkout or registry entry is needed here.
+              if [[ "$registry" =~ ^\"git\+https://github\.com/nowledge-co/hawdb\.git\?rev=([0-9a-f]{40})#([0-9a-f]{40})\"$ ]] && \
+                 [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
+                echo "mode=archive" >> "$GITHUB_OUTPUT"
+                echo "hawdb_rev=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::error::Source must pin HawDB as one crates.io package or an exact Git revision in nmem-rs/Cargo.lock (or, before #7222, as an exact dependency gitlink)." >&2
+              exit 1
             fi
             read -r entry_mode kind sha dependency_path <<< "$entry"
             if ! [[ "$entry_mode" == 160000 && "$kind" == commit && "$sha" =~ ^[0-9a-f]{40}$ && "$dependency_path" == hawdb ]]; then
