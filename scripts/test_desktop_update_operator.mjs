@@ -131,3 +131,23 @@ test('rejects a Release-to-R2 size mismatch', async () => {
     headObject: async () => ({ ContentLength: 122, ETag: 'etag' }),
   }), /R2 size differs/);
 });
+
+test('a promoted candidate can be rebuilt from its approved receipt without reading the draft RC', async () => {
+  const version = '0.10.101';
+  const rc = '0.10.101-rc2';
+  const args = {
+    version, sourceSha: 'c'.repeat(40), releaseNotes: '',
+    pubDate: '2026-10-12T18:00:00Z', release: release(version),
+    headObject: async () => ({ ContentLength: 123, ETag: '"etag"' }),
+    promotedFrom: rc,
+  };
+  const originalRelease = { ...release(rc), tagName: 'v' + rc, isPrerelease: true };
+  const approved = await buildDesktopUpdateManifest({ ...args, originalRelease });
+  assert.equal(approved.promoted_from, rc);
+  assert.deepEqual(await buildDesktopUpdateManifest({ ...args, approvedManifest: approved }), approved);
+  const different = structuredClone(approved);
+  different.artifacts.mac.sha256 = 'd'.repeat(64);
+  await assert.rejects(buildDesktopUpdateManifest({ ...args, approvedManifest: different }), /Approved GA artifact identity differs/);
+  originalRelease.assets[0].digest = 'sha256:' + 'd'.repeat(64);
+  await assert.rejects(buildDesktopUpdateManifest({ ...args, originalRelease }), /Original RC artifact identity differs/);
+});

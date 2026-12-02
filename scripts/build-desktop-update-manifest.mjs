@@ -27,6 +27,7 @@ export async function buildDesktopUpdateManifest({
   pubDate,
   promotedFrom,
   originalRelease,
+  approvedManifest,
   release,
   headObject,
 }) {
@@ -38,8 +39,9 @@ export async function buildDesktopUpdateManifest({
   if (promotedFrom) {
     requireCondition(promotedFrom.startsWith(version + '-rc')
       && /^[1-9]\d*$/.test(promotedFrom.slice(version.length + 3)), 'Invalid RC promotion identity');
-    requireCondition(originalRelease?.tagName === 'v' + promotedFrom && originalRelease.isPrerelease === true,
-      'The original RC release receipt is required');
+    requireCondition((originalRelease?.tagName === 'v' + promotedFrom && originalRelease.isPrerelease === true)
+      || (approvedManifest?.promoted_from === promotedFrom && approvedManifest.version === version
+        && approvedManifest.source_sha === sourceSha), 'The qualified RC receipt or approved GA manifest is required');
   }
   requireCondition(Array.isArray(release?.assets) && release.assets.length === ARTIFACTS.length,
     'GA Release must contain exactly six assets');
@@ -53,7 +55,7 @@ export async function buildDesktopUpdateManifest({
     const digest = String(asset.digest || '');
     requireCondition(/^sha256:[a-f0-9]{64}$/.test(digest), `Missing SHA-256 digest for ${name}`);
     requireCondition(Number.isSafeInteger(asset.size) && asset.size > 0, `Invalid size for ${name}`);
-    if (promotedFrom && (platform === 'mac' || platform === 'mac_intel')) {
+    if (promotedFrom && originalRelease && (platform === 'mac' || platform === 'mac_intel')) {
       const original = originalRelease.assets?.filter((entry) => entry.name === assetName(promotedFrom));
       requireCondition(original?.length === 1 && original[0].digest === digest && original[0].size === asset.size,
         `Original RC artifact identity differs for ${name}`);
@@ -65,6 +67,13 @@ export async function buildDesktopUpdateManifest({
     requireCondition(size === asset.size, `R2 size differs from Release asset for ${name}`);
     requireCondition(etag.length > 0 && etag.length <= 128, `Invalid R2 ETag for ${name}`);
     artifacts[platform] = { key, size, etag, sha256: digest.slice('sha256:'.length) };
+    if (approvedManifest) {
+      const reviewed = approvedManifest.artifacts?.[platform];
+      const rebuilt = artifacts[platform];
+      requireCondition(reviewed?.key === rebuilt.key && reviewed.size === rebuilt.size
+        && reviewed.etag === rebuilt.etag && reviewed.sha256 === rebuilt.sha256,
+      `Approved GA artifact identity differs for ${name}`);
+    }
   }
 
   return {
@@ -85,6 +94,7 @@ async function main() {
     'pub-date': { type: 'string' },
     'promoted-from': { type: 'string' },
     'original-release-json': { type: 'string' },
+    'approved-manifest': { type: 'string' },
     'release-json': { type: 'string' },
     output: { type: 'string' },
   } });
@@ -112,6 +122,8 @@ async function main() {
     promotedFrom: values['promoted-from'],
     originalRelease: values['original-release-json']
       ? JSON.parse(await readFile(values['original-release-json'], 'utf8')) : undefined,
+    approvedManifest: values['approved-manifest']
+      ? JSON.parse(await readFile(values['approved-manifest'], 'utf8')) : undefined,
     release,
     headObject: (key) => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
   });

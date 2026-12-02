@@ -83,3 +83,15 @@ test('rejects an allowed response with the wrong SHA-256', async () => {
     requestIdFactory: () => '00000000-0000-4000-8000-000000000001',
   }), /SHA-256 mismatch/);
 });
+
+test('requires the exact promotion identity in a controlled stable readback', async () => {
+  const promoted = { ...manifest, promoted_from: '0.10.101-rc2' };
+  const args = {
+    manifest: promoted, expectedRevision: 17, previousVersion: '0.10.100',
+    requestIdFactory: () => '00000000-0000-4000-8000-000000000001',
+  };
+  await verifyControlledDesktopUpdate({ ...args, fetcher: (url, init) =>
+    responseFor(url, init, { promoted_from: promoted.promoted_from, source_sha: promoted.source_sha }) });
+  await assert.rejects(verifyControlledDesktopUpdate({ ...args, fetcher: (url, init) =>
+    responseFor(url, init, { promoted_from: '0.10.101-rc1', source_sha: promoted.source_sha }) }), /promotion identity mismatch/);
+});
