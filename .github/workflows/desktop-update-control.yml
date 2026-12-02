@@ -7,7 +7,7 @@ on:
         description: "Read or mutate the production Desktop update authority"
         required: true
         type: choice
-        options: [status, stop, recover, complete, prepare, publish]
+        options: [status, stop, recover, complete, prepare, publish, preview_grant, preview_revoke, preview_publish, preview_withdraw]
       allow_published_ga:
         description: "Prepare an already public GA after interrupted authority setup; preserve the normal draft-only default"
         required: false
@@ -54,6 +54,11 @@ on:
         description: "Persisted ISO publication timestamp for prepare"
         required: false
         type: string
+      preview_operation:
+        description: 'Preview JSON: publish uses manifest_run_id, version, source_sha; grant uses credential_sha256 and expires_at; GA prepare may use promoted_from'
+        required: false
+        default: '{}'
+        type: string
 
 concurrency:
   group: desktop-update-production-control
@@ -62,6 +67,7 @@ concurrency:
 permissions:
   # Draft Releases are hidden from read-only GITHUB_TOKENs.
   contents: write
+  actions: read
 
 jobs:
   operate:
@@ -80,6 +86,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_NOTES: ${{ inputs.release_notes }}
       PUB_DATE: ${{ inputs.pub_date }}
+      PREVIEW_OPERATION: ${{ inputs.preview_operation }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Binding a Secrets Store secret requires Account Secrets Store Edit.
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SECRETS_STORE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
@@ -132,6 +139,23 @@ jobs:
             echo "::error::reason is required and must not exceed 1000 characters."
             exit 1
           }
+          if [[ "$ACTION" == preview_* ]]; then
+            jq -e --arg action "$ACTION" '
+              if $action == "preview_publish" then
+                keys == ["manifest_run_id","source_sha","version"] and
+                (.manifest_run_id | test("^[1-9][0-9]*$")) and
+                (.source_sha | test("^[a-f0-9]{40}$")) and
+                (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-rc[1-9][0-9]*$"))
+              elif $action == "preview_grant" then
+                keys == ["credential_sha256","expires_at"] and
+                (.credential_sha256 | test("^[a-f0-9]{64}$")) and
+                (.expires_at | type == "string")
+              else
+                . == {}
+              end
+            ' <<< "$PREVIEW_OPERATION" >/dev/null
+            exit 0
+          fi
           if [[ "$ACTION" == "recover" ]]; then
             [[ "$EXPECTED_MODE" == "stopped" || "$EXPECTED_MODE" == "held" ]] || {
               echo "::error::recover requires an observed stopped or held mode."
@@ -194,14 +218,37 @@ jobs:
             (.assets | type) == "array" and (.assets | length) == 6 and
             (.isDraft == true or ($recovery == true and .isDraft == false))
           ' /tmp/ga-release.json >/dev/null
+          preview_operation="${PREVIEW_OPERATION:-}"
+          if [[ -z "$preview_operation" ]]; then preview_operation='{}'; fi
+          promoted_from="$(jq -er '.promoted_from // ""' <<< "$preview_operation")"
+          promotion=()
+          if [[ -n "$promoted_from" ]]; then promotion+=(--promoted-from "$promoted_from"); fi
           node scripts/build-desktop-update-manifest.mjs \
             --version "$GA" \
             --source-sha "$SOURCE_SHA" \
             --release-notes "$RELEASE_NOTES" \
             --pub-date "$PUB_DATE" \
+            "${promotion[@]}" \
             --release-json /tmp/ga-release.json \
             --output /tmp/desktop-update-manifest.json
           VERIFY_RELEASE_VERSION="$GA" node scripts/verify-ga-delivery.mjs --apt-only
+
+      - name: Resolve the qualified preview manifest
+        if: inputs.action == 'preview_publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_id="$(jq -er '.manifest_run_id' <<< "$PREVIEW_OPERATION")"
+          gh api "repos/$REPO/actions/runs/$run_id" |
+            jq -e --arg repo "$REPO" '.repository.full_name == $repo and
+              .head_branch == "main" and .path == ".github/workflows/desktop-version-e2e.yml" and
+              .event == "workflow_dispatch" and .conclusion == "success"' >/dev/null
+          gh run download "$run_id" --repo "$REPO" --name desktop-preview-manifest --dir /tmp/preview
+          jq -e --argjson operation "$PREVIEW_OPERATION" '
+            .source_sha == $operation.source_sha and .version == $operation.version
+          ' /tmp/preview/preview-manifest.json >/dev/null
 
       - name: Install pinned Wrangler
         run: npm install --no-save --ignore-scripts --no-audit --no-fund wrangler@4.131.0
@@ -297,6 +344,17 @@ jobs:
               --slurpfile manifest /tmp/desktop-update-manifest.json \
               '{action:$action, expected_revision:$expected_revision, operation_id:$operation_id, reason:$reason, manifest:$manifest[0]}' \
               > /tmp/operation.json
+          elif [[ "$ACTION" == "preview_publish" || "$ACTION" == "preview_grant" ]]; then
+            payload="{}"
+            if [[ "$ACTION" == "preview_publish" ]]; then
+              payload="$(jq -c '{manifest:.}' /tmp/preview/preview-manifest.json)"
+            else
+              payload="$PREVIEW_OPERATION"
+            fi
+            jq -n --arg action "$ACTION" --argjson expected_revision "$EXPECTED_REVISION" \
+              --arg operation_id "$OPERATION_ID" --arg reason "$OPERATION_REASON" --argjson payload "$payload" \
+              '{action:$action, expected_revision:$expected_revision, operation_id:$operation_id, reason:$reason} + $payload' \
+              > /tmp/operation.json
           else
             jq -n \
               --arg action "$ACTION" \
@@ -323,6 +381,7 @@ jobs:
             complete) next_mode="completed" ;;
             prepare) next_mode="draft" ;;
             publish) next_mode="published" ;;
+            preview_*) next_mode="$EXPECTED_MODE" ;;
           esac
           jq -e \
             --arg action "$ACTION" \
@@ -341,7 +400,7 @@ jobs:
               '.stable_version == $stable' /tmp/operation-receipt.json >/dev/null
             if [[ "$ACTION" == "recover" ]]; then
               jq -e '.candidate_version == null' /tmp/operation-receipt.json >/dev/null
-            elif [[ "$ACTION" == "stop" ]]; then
+            elif [[ "$ACTION" == "stop" || "$ACTION" == preview_* ]]; then
               jq -e --slurpfile pre /tmp/pre-state.json \
                 '.candidate_version == ($pre[0].candidate.version // null)' \
                 /tmp/operation-receipt.json >/dev/null
@@ -364,6 +423,7 @@ jobs:
             complete) next_mode="completed" ;;
             prepare) next_mode="draft" ;;
             publish) next_mode="published" ;;
+            preview_*) next_mode="$EXPECTED_MODE" ;;
           esac
           jq -e --arg mode "$next_mode" --argjson revision "$next_revision" \
             '.mode == $mode and .revision == $revision' /tmp/post-state.json >/dev/null
@@ -376,12 +436,21 @@ jobs:
               '.stable.version == $stable' /tmp/post-state.json >/dev/null
             if [[ "$ACTION" == "recover" ]]; then
               jq -e '.candidate == null' /tmp/post-state.json >/dev/null
-            elif [[ "$ACTION" == "stop" ]]; then
+            elif [[ "$ACTION" == "stop" || "$ACTION" == preview_* ]]; then
               jq -e --slurpfile pre /tmp/pre-state.json \
                 '.candidate == $pre[0].candidate' /tmp/post-state.json >/dev/null
             else
               jq -e --arg ga "$GA" '.candidate.version == $ga' /tmp/post-state.json >/dev/null
             fi
+          fi
+          if [[ "$ACTION" == "preview_publish" ]]; then
+            jq -e --slurpfile expected /tmp/preview/preview-manifest.json '.preview.version == $expected[0].version' /tmp/post-state.json >/dev/null
+          elif [[ "$ACTION" == "preview_withdraw" ]]; then
+            jq -e '.preview == null' /tmp/post-state.json >/dev/null
+          elif [[ "$ACTION" == "preview_grant" ]]; then
+            jq -e '.preview_credential_expires_at | type == "string"' /tmp/post-state.json >/dev/null
+          elif [[ "$ACTION" == "preview_revoke" ]]; then
+            jq -e '.preview_credential_expires_at == null' /tmp/post-state.json >/dev/null
           fi
 
       - name: Persist the authority receipt

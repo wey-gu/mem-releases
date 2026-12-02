@@ -28,6 +28,24 @@ support, the original App must also report the candidate's full tag version
 through `--build-release-version`. This value is bound in every platform
 receipt. Historical source without the stamp retains the numeric version
 check. `browse-now` retains its independent component version.
+
+### Stage an approved Desktop RC for internal testing
+
+The `stage_desktop_preview` input on `desktop-version-e2e` defaults to off.
+With release environment approval, it stages the two original qualified
+macOS installers in the separate private R2 bucket. It reads each object
+back and compares its size and SHA-256 with the packaged-version receipt
+before generating `desktop-preview-manifest`. The upload creates absent
+objects and refuses replacement with different bytes. Staging alone does
+not offer an update.
+
+Use the audited `desktop-update-control` action `preview_publish` to offer
+that manifest, with its successful verification run ID, full RC version,
+source SHA and observed authority revision. Use `preview_withdraw` to retire
+the offer or `preview_revoke` to revoke the active enrollment. For a GA
+promotion of a registered RC, provide `promoted_from` in the prepare action's
+preview JSON. The authority independently compares the source and both macOS
+installer bytes against the registered RC.
 Detailed backend status, database connection and services must all be ready.
 CLI discovery observes a fresh login/Windows registry PATH; the verifier never
 adds a missing wrapper directory to make installation appear successful.

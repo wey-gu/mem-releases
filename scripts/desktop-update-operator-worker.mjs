@@ -1,5 +1,6 @@
 const READ_ACTIONS = new Set(['status', 'history']);
-const WRITE_ACTIONS = new Set(['stop', 'recover', 'complete', 'prepare', 'publish']);
+const WRITE_ACTIONS = new Set(['stop', 'recover', 'complete', 'prepare', 'publish',
+  'preview_grant', 'preview_revoke', 'preview_publish', 'preview_withdraw']);
 const JSON_HEADERS = {
   'Cache-Control': 'no-store',
   'Content-Type': 'application/json',

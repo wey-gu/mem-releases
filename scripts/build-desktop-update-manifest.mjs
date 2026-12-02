@@ -25,6 +25,7 @@ export async function buildDesktopUpdateManifest({
   sourceSha,
   releaseNotes,
   pubDate,
+  promotedFrom,
   release,
   headObject,
 }) {
@@ -33,6 +34,10 @@ export async function buildDesktopUpdateManifest({
   requireCondition(typeof releaseNotes === 'string' && releaseNotes.length <= 8000,
     'Release notes must be a bounded string');
   requireCondition(Number.isFinite(Date.parse(pubDate || '')), 'Publication date must be ISO-compatible');
+  if (promotedFrom) {
+    requireCondition(promotedFrom.startsWith(version + '-rc')
+      && /^[1-9]\d*$/.test(promotedFrom.slice(version.length + 3)), 'Invalid RC promotion identity');
+  }
   requireCondition(Array.isArray(release?.assets) && release.assets.length === ARTIFACTS.length,
     'GA Release must contain exactly six assets');
 
@@ -59,6 +64,7 @@ export async function buildDesktopUpdateManifest({
     source_sha: sourceSha,
     release_notes: releaseNotes,
     pub_date: new Date(pubDate).toISOString(),
+    ...(promotedFrom ? { promoted_from: promotedFrom } : {}),
     artifacts,
   };
 }
@@ -69,6 +75,7 @@ async function main() {
     'source-sha': { type: 'string' },
     'release-notes': { type: 'string' },
     'pub-date': { type: 'string' },
+    'promoted-from': { type: 'string' },
     'release-json': { type: 'string' },
     output: { type: 'string' },
   } });
@@ -93,6 +100,7 @@ async function main() {
     sourceSha: values['source-sha'],
     releaseNotes: values['release-notes'],
     pubDate: values['pub-date'],
+    promotedFrom: values['promoted-from'],
     release,
     headObject: (key) => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
   });
