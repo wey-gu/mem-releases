@@ -229,7 +229,14 @@ jobs:
             exit 1
           fi
           promoted_from="${recorded:-$requested}"
-          promotion=()
+          manifest_args=(
+            --version "$GA"
+            --source-sha "$SOURCE_SHA"
+            --release-notes "$RELEASE_NOTES"
+            --pub-date "$PUB_DATE"
+            --release-json /tmp/ga-release.json
+            --output /tmp/desktop-update-manifest.json
+          )
           if [[ -n "$promoted_from" ]]; then
             [[ "$promoted_from" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc[1-9][0-9]*$ ]]
             [[ -n "$MEM_READ_TOKEN" ]]
@@ -237,16 +244,9 @@ jobs:
             [[ "$observed" == "$SOURCE_SHA" ]]
             gh release view "v$promoted_from" --repo "$REPO" \
               --json tagName,isPrerelease,assets > /tmp/original-rc-release.json
-            promotion+=(--promoted-from "$promoted_from" --original-release-json /tmp/original-rc-release.json)
+            manifest_args+=(--promoted-from "$promoted_from" --original-release-json /tmp/original-rc-release.json)
           fi
-          node scripts/build-desktop-update-manifest.mjs \
-            --version "$GA" \
-            --source-sha "$SOURCE_SHA" \
-            --release-notes "$RELEASE_NOTES" \
-            --pub-date "$PUB_DATE" \
-            "${promotion[@]}" \
-            --release-json /tmp/ga-release.json \
-            --output /tmp/desktop-update-manifest.json
+          node scripts/build-desktop-update-manifest.mjs "${manifest_args[@]}"
           VERIFY_RELEASE_VERSION="$GA" node scripts/verify-ga-delivery.mjs --apt-only
 
       - name: Resolve the qualified preview manifest

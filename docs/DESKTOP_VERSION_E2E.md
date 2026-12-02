@@ -45,10 +45,13 @@ not offer an update.
 Use the audited `desktop-update-control` action `preview_publish` to offer
 that manifest, with its successful verification run ID, full RC version,
 source SHA and observed authority revision. Use `preview_withdraw` to retire
-the offer or `preview_revoke` to revoke the active enrollment. For a GA
-promotion of a registered RC, provide `promoted_from` in the prepare action's
-preview JSON. The authority independently compares the source and both macOS
-installer bytes against the registered RC.
+the offer or `preview_revoke` to revoke the active enrollment. Both GA promotion
+workflows record the exact source RC in the draft release. The prepare action
+uses that record to verify the source commit and both macOS installers, including
+when the RC was never offered on the internal channel. For an older draft
+without the record, provide the verified source RC as `promoted_from` in the
+prepare action's preview JSON. If the RC was registered, the authority also
+checks its private release record.
 Detailed backend status, database connection and services must all be ready.
 CLI discovery observes a fresh login/Windows registry PATH; the verifier never
 adds a missing wrapper directory to make installation appear successful.

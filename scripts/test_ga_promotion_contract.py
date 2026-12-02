@@ -702,6 +702,44 @@ class GAPromotionContractTest(unittest.TestCase):
                     self.assertIn('node scripts/assert-fresh-r2-version.mjs', gate)
                     self.assertIn('gh release list -R', gate)
 
+    def test_both_desktop_ga_producers_record_the_exact_source_rc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            gh = root / "gh"
+            gh.write_text(textwrap.dedent("""\
+                #!/bin/sh
+                [ "$1 $2" = "release create" ] || exit 1
+                while [ "$#" -gt 0 ]; do
+                  if [ "$1" = "--notes" ]; then
+                    printf '%s' "$2"
+                    exit
+                  fi
+                  shift
+                done
+                exit 2
+                """))
+            gh.chmod(0o755)
+            node = root / "node"
+            node.write_text("#!/bin/sh\nexit 0\n")
+            node.chmod(0o755)
+            for workflow, job in (
+                ("promote-rc-to-ga.yml", "promote-desktop"),
+                ("finish-ga-release.yml", "finish"),
+            ):
+                draft = step_script(job_section(workflow_text(workflow), job),
+                                    "Create draft GA GitHub release")
+                draft = re.sub(r"\$\{\{[^}]+\}\}", "fixture", draft)
+                for rc in ("1.2.3-rc1", "1.2.3-rc2"):
+                    with self.subTest(workflow=workflow, rc=rc):
+                        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                                   GA="1.2.3", RC=rc)
+                        result = subprocess.run(["bash", "-c", draft], env=env,
+                                                capture_output=True, text=True, check=True)
+                        self.assertEqual(
+                            re.findall(r"<!-- nmem-desktop-promoted-from:v([^ ]+) -->", result.stdout),
+                            [rc],
+                        )
+
     def test_deferred_rpm_checks_source_and_ga_assets_before_r2(self):
         workflow = (ROOT / ".github" / "workflows" /
                     "promote-rpm-to-ga.yml").read_text()
