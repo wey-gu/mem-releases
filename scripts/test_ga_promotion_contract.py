@@ -1274,8 +1274,9 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
             ("build-linux-vulkan", "Build .deb + .AppImage (Tauri native)"),
         ):
             with self.subTest(job=job):
-                self.assertEqual(self.step(job, name=step)["env"]["NMEM_DESKTOP_RC_VERSION"],
+                self.assertEqual(self.jobs[job]["env"]["NMEM_DESKTOP_RC_VERSION"],
                                  "${{ needs.meta.outputs.rc_version }}")
+                self.assertNotIn("NMEM_DESKTOP_RC_VERSION", self.step(job, name=step).get("env", {}))
 
     def test_nightly_pins_one_commit_and_never_publishes(self):
         for event, env, ref in (

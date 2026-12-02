@@ -25,8 +25,8 @@ import time
 import urllib.error
 import urllib.request
 
-from verify_packaged_desktop import app_release_version, bundled_server, command, installed_app, require
-from verify_packaged_desktop import runtime_is_ready, validate_server_output
+from verify_packaged_desktop import bundled_server, command, installed_app, require
+from verify_packaged_desktop import require_release_stamp, runtime_is_ready, validate_server_output, verify_app_release_stamp
 
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -341,11 +341,13 @@ def run(args):
 
     save()
     try:
-        app, resources, _ = installed_app(args, args.work)
+        app, resources, app_env = installed_app(args, args.work)
         app_output = command([*app, "--version"], timeout=30)
-        version = app_release_version(args.version, args.release_tag)
-        require(app_output == f"Nowledge Mem {version} ({args.platform})", "Original App identity mismatch")
-        record.update(app_command=[str(x) for x in app], app_output=app_output)
+        require(app_output == f"Nowledge Mem {args.version} ({args.platform})", "Original App identity mismatch")
+        rc_output = verify_app_release_stamp(
+            app, args.platform, require_release_stamp(args.version, args.release_tag), {**os.environ, **app_env},
+        )
+        record.update(app_command=[str(x) for x in app], app_output=app_output, build_release_output=rc_output)
         binary = bundled_server(resources, args.platform)
         record.update(server=str(binary), server_sha256=digest(binary))
         output = command([binary, "--version"], timeout=30)

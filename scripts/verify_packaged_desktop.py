@@ -241,10 +241,34 @@ def app_release_version(base_version, release_tag):
     return release_tag[1:]
 
 
+def source_rc_version(checkout, source_sha, base_version, release_tag):
+    full = app_release_version(base_version, release_tag)
+    if full == base_version:
+        return ""
+    marker = "nowledge-graph/src-tauri/src/desktop_release_version.rs"
+    includes_stamp = command(["git", "ls-tree", "--name-only", source_sha, "--", marker], cwd=checkout)
+    return full if includes_stamp == marker else ""
+
+
+def require_release_stamp(base_version, release_tag):
+    full = app_release_version(base_version, release_tag)
+    expected = os.environ.get("VERIFY_RC_VERSION", "")
+    require(not expected or (expected == full and expected != base_version), "Invalid expected RC version")
+    return expected
+
+
+def verify_app_release_stamp(app, platform, expected, env):
+    if not expected:
+        return None
+    output = command([*app, "--build-release-version"], env=env, timeout=20)
+    require(output == f"Nowledge Mem {expected} ({platform})", f"App RC build identity mismatch: {output!r}")
+    return output
+
+
 def verify(args):
     require(VERSION.fullmatch(args.version) is not None, "Expected a concrete nonzero version")
     require(re.fullmatch(r"[0-9a-f]{40}", args.source_sha) is not None, "Expected a full source SHA")
-    app_version = app_release_version(args.version, args.release_tag)
+    expected_rc = require_release_stamp(args.version, args.release_tag)
     require(re.fullmatch(r"[0-9a-f]{40}", args.build_workflow_sha) is not None, "Expected build workflow SHA")
     require(args.build_attempt.isdigit() and int(args.build_attempt) > 0, "Invalid build attempt")
     require(args.artifact_id.isdigit() and int(args.artifact_id) > 0, "Invalid artifact ID")
@@ -270,7 +294,8 @@ def verify(args):
     windows_registration = windows_package_registration(app[0], args.version) if args.platform == "win" else None
     env.update(package_env)
     app_output = command([*app, "--version"], env=env, timeout=20)
-    require(app_output == f"Nowledge Mem {app_version} ({args.platform})", f"App identity mismatch: {app_output!r}")
+    require(app_output == f"Nowledge Mem {args.version} ({args.platform})", f"App identity mismatch: {app_output!r}")
+    rc_output = verify_app_release_stamp(app, args.platform, expected_rc, env)
     server = bundled_server(resources, args.platform)
     server_output = command([server, "--version"], env=env, timeout=20)
     validate_server_output(server_output, args.version, args.source_sha)
@@ -312,7 +337,7 @@ def verify(args):
                 "release_tag": args.release_tag, "build_workflow_sha": args.build_workflow_sha,
                 "build_attempt": args.build_attempt, "artifact_id": args.artifact_id,
                 "package": str(args.package), "package_sha256": package_sha,
-                "app_command": [str(item) for item in app], "app_output": app_output,
+                "app_command": [str(item) for item in app], "app_output": app_output, "build_release_output": rc_output,
                 "server": str(server), "server_output": server_output, "health_details": details,
                 "installed_cli": str(cli), "cli_output": cli_output,
                 "windows_package_registration": windows_registration,

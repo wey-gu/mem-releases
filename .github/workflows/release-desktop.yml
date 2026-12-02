@@ -511,6 +511,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -898,8 +899,6 @@ jobs:
 
       - name: Build (arm64, rust backend, signed, notarized)
         working-directory: nowledge-graph
-        env:
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           set -euo pipefail
           unset APPLE_CERTIFICATE
@@ -979,6 +978,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -1172,8 +1172,6 @@ jobs:
 
       - name: Build (x86_64, rust backend, signed, notarized)
         working-directory: nowledge-graph
-        env:
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           set -euo pipefail
           unset APPLE_CERTIFICATE
@@ -1239,6 +1237,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       # Deterministic MSVC links (nowledge-co/mem#7108, W8). sccache cannot
       # cache proc-macro crates (rustc links them), so every build relinks
@@ -1531,8 +1530,6 @@ jobs:
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
         shell: pwsh
-        env:
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: npm run tauri:build:windows
 
       - name: Locate + rename installer
@@ -1650,6 +1647,7 @@ jobs:
     timeout-minutes: 180
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
     steps:
       - name: Checkout private source (nowledge-co/mem)
@@ -1807,7 +1805,6 @@ jobs:
         # FUSE blocked by kernel module changes).
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
@@ -1953,6 +1950,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       IS_DRY_RUN: ${{ needs.meta.outputs.is_dry_run }}
       # Deterministic MSVC links: see build-windows.
@@ -2108,8 +2106,6 @@ jobs:
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
         shell: pwsh
-        env:
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: npm run tauri:build:windows
 
       - name: Locate + rename installer (-vulkan)
@@ -2178,6 +2174,7 @@ jobs:
     timeout-minutes: 180
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       IS_DRY_RUN: ${{ needs.meta.outputs.is_dry_run }}
     steps:
@@ -2319,7 +2316,6 @@ jobs:
         working-directory: nowledge-graph
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage

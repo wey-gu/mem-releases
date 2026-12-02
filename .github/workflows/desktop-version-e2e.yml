@@ -79,6 +79,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.identity.outputs.version }}
+      rc_version: ${{ steps.identity.outputs.rc_version }}
       build_workflow_sha: ${{ steps.identity.outputs.build_workflow_sha }}
       build_attempt: ${{ steps.identity.outputs.build_attempt }}
       artifacts: ${{ steps.identity.outputs.artifacts }}
@@ -105,7 +106,7 @@ jobs:
           import json, os, re, subprocess, sys
           sys.path.insert(0, 'scripts')
           from desktop_version_receipts import validate_build_identity
-          from verify_packaged_desktop import verify_source_checkout
+          from verify_packaged_desktop import source_rc_version, verify_source_checkout
           env = os.environ
           assert re.fullmatch(r'[1-9][0-9]*', env['BUILD_RUN_ID'])
           match = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc[1-9][0-9]*)?', env['RELEASE_TAG'])
@@ -134,6 +135,7 @@ jobs:
               jobs = inventory['jobs']
           validate_build_identity(run, env['RELEASE_TAG'], tools['sha'], jobs=jobs, tools_tag=tools_tag)
           verify_source_checkout('candidate-source', env['RELEASE_TAG'], env['SOURCE_SHA'])
+          rc_version = source_rc_version('candidate-source', env['SOURCE_SHA'], match.group(1), env['RELEASE_TAG'])
           artifacts = api(f'repos/{repo}/actions/runs/{env["BUILD_RUN_ID"]}/artifacts?per_page=100')['artifacts']
           selected = {}
           for name in ('macos-arm64', 'macos-x86_64', 'windows-x86_64', 'linux-deb-appimage', 'linux-rpm'):
@@ -141,10 +143,12 @@ jobs:
               assert len(matches) == 1, name
               selected[name] = str(matches[0]['id'])
           identity = {'run': run, 'jobs': jobs, 'artifacts': artifacts,
-                      'source_sha': env['SOURCE_SHA'], 'release_tag': env['RELEASE_TAG'], 'tools_tag': tools_ref}
+                      'source_sha': env['SOURCE_SHA'], 'release_tag': env['RELEASE_TAG'], 'tools_tag': tools_ref,
+                      'rc_version': rc_version}
           open('desktop-build-identity.json', 'w').write(json.dumps(identity, indent=2) + '\n')
           with open(env['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'version={match.group(1)}\n')
+              output.write(f'rc_version={rc_version}\n')
               output.write(f'build_workflow_sha={run["head_sha"]}\n')
               output.write(f'build_attempt={run["run_attempt"]}\n')
               output.write(f'artifacts={json.dumps(selected)}\n')
@@ -190,6 +194,7 @@ jobs:
     env:
       VERIFY_PLATFORM: ${{ matrix.platform }}
       VERIFY_VERSION: ${{ needs.identity.outputs.version }}
+      VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
       SOURCE_SHA: ${{ inputs.source_sha }}
       BUILD_RUN_ID: ${{ inputs.build_run_id }}
       RELEASE_TAG: ${{ inputs.release_tag }}
@@ -275,7 +280,7 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/workspace" \
             -v "$RUNNER_TEMP/rpm-version-e2e:/acceptance" -w /workspace \
             -e PACKAGE="/workspace/${PACKAGE#"$GITHUB_WORKSPACE/"}" \
-            -e VERIFY_VERSION -e SOURCE_SHA -e BUILD_RUN_ID -e GITHUB_ACTIONS \
+            -e VERIFY_VERSION -e VERIFY_RC_VERSION -e SOURCE_SHA -e BUILD_RUN_ID -e GITHUB_ACTIONS \
             -e RELEASE_TAG -e BUILD_WORKFLOW_SHA -e BUILD_ATTEMPT -e ARTIFACT_ID fedora:44 bash -euc '
               dnf -y install python3 xorg-x11-server-Xvfb dbus-x11 procps-ng "$PACKAGE"
               useradd -m acceptance
@@ -310,6 +315,7 @@ jobs:
           path: receipts
       - env:
           VERIFY_VERSION: ${{ needs.identity.outputs.version }}
+          VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           RELEASE_TAG: ${{ inputs.release_tag }}

@@ -23,8 +23,11 @@ server's `--version`, then starts the original App normally and waits for its
 owned backend and normal CLI installation. App/server/installed `nmem` versions
 must equal the numeric source version; the App's updater platform must match
 the packaging path. The server's build marker and live `/health/details` SHA
-must equal `RELEASE_SHA`. The RC suffix belongs to the distribution tag, not the
-Rust runtime version. `browse-now` retains its independent component version.
+must equal `RELEASE_SHA`. If the verified release source declares RC stamp
+support, the original App must also report the candidate's full tag version
+through `--build-release-version`. This value is bound in every platform
+receipt. Historical source without the stamp retains the numeric version
+check. `browse-now` retains its independent component version.
 Detailed backend status, database connection and services must all be ready.
 CLI discovery observes a fresh login/Windows registry PATH; the verifier never
 adds a missing wrapper directory to make installation appear successful.

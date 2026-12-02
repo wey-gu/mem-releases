@@ -8,7 +8,7 @@ import re
 import sys
 
 from verify_packaged_desktop import PLATFORM_ARTIFACTS, PLATFORMS, require, runtime_is_ready, validate_server_output
-from verify_packaged_desktop import app_release_version, validate_windows_package_record
+from verify_packaged_desktop import require_release_stamp, validate_windows_package_record
 
 
 def validate_draft_upload_failure(run, jobs):
@@ -72,7 +72,7 @@ def validate_build_identity(run, release_tag, tools_sha=None, *, jobs=None, tool
 
 
 def accept(root, version, source_sha, build_run_id, identity):
-    app_version = app_release_version(version, identity["release_tag"])
+    expected_rc = require_release_stamp(version, identity["release_tag"])
     paths = list(root.rglob("*.json"))
     require(len(paths) == len(PLATFORMS), f"Expected six receipts, found {len(paths)}")
     seen = set()
@@ -89,7 +89,9 @@ def accept(root, version, source_sha, build_run_id, identity):
                 f"Artifact identity mismatch: {path}")
         require(re.fullmatch(r"[0-9a-f]{64}", receipt.get("package_sha256", "")) is not None,
                 f"Missing package digest: {path}")
-        require(receipt.get("app_output") == f"Nowledge Mem {app_version} ({platform})", f"App mismatch: {path}")
+        require(receipt.get("app_output") == f"Nowledge Mem {version} ({platform})", f"App mismatch: {path}")
+        require(receipt.get("build_release_output") == (f"Nowledge Mem {expected_rc} ({platform})" if expected_rc else None),
+                f"App RC build identity mismatch: {path}")
         if platform == "win":
             app = receipt.get("app_command", [])
             require(len(app) == 1, "Missing installed Windows executable path")
