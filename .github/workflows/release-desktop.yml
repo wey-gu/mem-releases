@@ -1792,7 +1792,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
 
       - name: Locate artifacts
@@ -2301,7 +2301,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
 
       # Bundle libvulkan.so.1 into the AppImage so it self-contains the loader
