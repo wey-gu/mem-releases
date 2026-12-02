@@ -1792,6 +1792,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
+          umask 022
           chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
 
@@ -2301,6 +2302,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
+          umask 022
           chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
 
