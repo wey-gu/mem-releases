@@ -1792,24 +1792,26 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
+          set -euo pipefail
           umask 022
           chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
-          mkdir -p "$HOME/.cache/tauri"
-          if [[ ! -x "$HOME/.cache/tauri/appimagetool.real" ]]; then
-            curl -fsSL --retry 3 -o "$HOME/.cache/tauri/appimagetool.real" \
-              https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-            chmod +x "$HOME/.cache/tauri/appimagetool.real"
-          fi
-          cat > "$HOME/.cache/tauri/appimagetool" <<'WRAP'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          appdir=""
-          for a in "$@"; do case "$a" in -*) ;; *) appdir="$a" ;; esac; done
-          if [[ -n "$appdir" && -d "$appdir" ]]; then chmod -R a+rX "$appdir" 2>/dev/null || true; fi
-          exec "$HOME/.cache/tauri/appimagetool.real" "$@"
-          WRAP
-          chmod +x "$HOME/.cache/tauri/appimagetool"
-          ./scripts/build-linux-packages.sh --deb --appimage
+          ./scripts/build-linux-packages.sh --deb
+          APPDIR="$RUNNER_TEMP/AppDir"
+          rm -rf "$APPDIR"; mkdir -p "$APPDIR"
+          DEB="$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
+          dpkg-deb -x "$DEB" "$APPDIR"
+          EXE="$(find "$APPDIR/usr/bin" -maxdepth 1 -type f -perm -u+x | head -1)"
+          ln -sf "/usr/bin/$(basename "$EXE")" "$APPDIR/AppRun"
+          DESKTOP="$(find "$APPDIR/usr/share/applications" -maxdepth 1 -name '*.desktop' | head -1)"
+          cp "$DESKTOP" "$APPDIR/"
+          ICON="$(find "$APPDIR/usr/share/icons/hicolor/128x128/apps" -maxdepth 1 -name '*.png' | head -1)"
+          cp "$ICON" "$APPDIR/"
+          chmod -R a+rX "$APPDIR"
+          TOOL="$RUNNER_TEMP/appimagetool"
+          curl -fsSL --retry 3 -o "$TOOL" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$TOOL"
+          mkdir -p src-tauri/target/release/bundle/appimage
+          ARCH=x86_64 "$TOOL" "$APPDIR" "src-tauri/target/release/bundle/appimage/Nowledge Mem_${VERSION}_amd64.AppImage"
 
       - name: Locate artifacts
         id: locate
