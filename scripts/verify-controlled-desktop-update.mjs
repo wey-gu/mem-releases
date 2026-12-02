@@ -57,6 +57,10 @@ export async function verifyControlledDesktopUpdate({
       `Controlled latest ${platform}: release notes mismatch`);
     requireCondition(body.pub_date === manifest.pub_date,
       `Controlled latest ${platform}: publication date mismatch`);
+    if (manifest.promoted_from) {
+      requireCondition(body.promoted_from === manifest.promoted_from && body.source_sha === manifest.source_sha,
+        `Controlled latest ${platform}: promotion identity mismatch`);
+    }
     const download = new URL(body.download_url);
     requireCondition(download.protocol === 'https:' && download.host === downloadHost,
       `Controlled latest ${platform}: download host mismatch`);

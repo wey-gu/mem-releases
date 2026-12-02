@@ -94,6 +94,7 @@ jobs:
     outputs:
       version: ${{ steps.identity.outputs.version }}
       rc_version: ${{ steps.identity.outputs.rc_version }}
+      producer_created_at: ${{ steps.identity.outputs.producer_created_at }}
       build_workflow_sha: ${{ steps.identity.outputs.build_workflow_sha }}
       build_attempt: ${{ steps.identity.outputs.build_attempt }}
       artifacts: ${{ steps.identity.outputs.artifacts }}
@@ -163,6 +164,7 @@ jobs:
           with open(env['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'version={match.group(1)}\n')
               output.write(f'rc_version={rc_version}\n')
+              output.write(f'producer_created_at={run["created_at"]}\n')
               output.write(f'build_workflow_sha={run["head_sha"]}\n')
               output.write(f'build_attempt={run["run_attempt"]}\n')
               output.write(f'artifacts={json.dumps(selected)}\n')
@@ -339,9 +341,9 @@ jobs:
         run: python3 scripts/desktop_version_receipts.py receipts
 
   stage-desktop-preview:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage_desktop_preview
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.stage_desktop_preview
     needs: [identity, accepted]
-    environment: release-publish
+    environment: desktop-preview-publish
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -368,6 +370,7 @@ jobs:
           RC_VERSION: ${{ needs.identity.outputs.rc_version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          PRODUCER_CREATED_AT: ${{ needs.identity.outputs.producer_created_at }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DESKTOP_PREVIEW_R2_BUCKET: ${{ secrets.DESKTOP_PREVIEW_R2_BUCKET }}
           DESKTOP_PREVIEW_R2_ACCESS_KEY_ID: ${{ secrets.DESKTOP_PREVIEW_R2_ACCESS_KEY_ID }}
@@ -376,7 +379,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          from datetime import datetime, timezone
           from pathlib import Path
           import json, os
 
@@ -391,7 +393,7 @@ jobs:
               platforms[platform] = {"package": str(packages[0]), "receipt": str(receipts[0])}
           plan = {"version": version, "source_sha": os.environ["SOURCE_SHA"],
                   "build_run_id": os.environ["BUILD_RUN_ID"], "platforms": platforms,
-                  "pub_date": datetime.now(timezone.utc).isoformat(),
+                  "pub_date": os.environ["PRODUCER_CREATED_AT"],
                   "release_notes": f"Nowledge Mem {version}"}
           Path("preview-plan.json").write_text(json.dumps(plan))
           PY

@@ -147,16 +147,27 @@ jobs:
             "$receipt" >/dev/null
 
       - name: Rebuild the reviewed candidate manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           source_sha="$(jq -r '.source_sha // empty' /tmp/authority-receipt/candidate-manifest.json)"
           release_notes="$(jq -r '.release_notes // empty' /tmp/authority-receipt/candidate-manifest.json)"
           pub_date="$(jq -r '.pub_date // empty' /tmp/authority-receipt/candidate-manifest.json)"
+          promoted_from="$(jq -r '.promoted_from // empty' /tmp/authority-receipt/candidate-manifest.json)"
+          promotion=()
+          if [[ -n "$promoted_from" ]]; then
+            gh release view "v$promoted_from" --repo "$REPO" \
+              --json tagName,isPrerelease,assets > /tmp/original-rc-release.json
+            promotion+=(--promoted-from "$promoted_from" --original-release-json /tmp/original-rc-release.json)
+          fi
           node scripts/build-desktop-update-manifest.mjs \
             --version "$GA" \
             --source-sha "$source_sha" \
             --release-notes "$release_notes" \
             --pub-date "$pub_date" \
+            "${promotion[@]}" \
             --release-json /tmp/ga-release.json \
             --output /tmp/desktop-update-manifest.json
           jq -S . /tmp/authority-receipt/candidate-manifest.json > /tmp/receipt-manifest.sorted.json

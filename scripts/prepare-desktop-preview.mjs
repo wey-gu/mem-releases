@@ -63,7 +63,7 @@ export async function prepareDesktopPreview(plan, store) {
 function privateR2(env) {
   const accountId = env.CLOUDFLARE_ACCOUNT_ID;
   const bucket = env.DESKTOP_PREVIEW_R2_BUCKET;
-  requireThat(/^[a-f0-9]{32}$/.test(accountId ?? '') && bucket && bucket !== env.R2_BUCKET_NAME,
+  requireThat(/^[a-f0-9]{32}$/.test(accountId ?? '') && bucket && env.R2_BUCKET_NAME && bucket !== env.R2_BUCKET_NAME,
     'A dedicated Desktop Preview R2 bucket and account ID are required');
   requireThat(env.DESKTOP_PREVIEW_R2_ACCESS_KEY_ID && env.DESKTOP_PREVIEW_R2_SECRET_ACCESS_KEY,
     'Private R2 credentials are required');

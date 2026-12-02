@@ -32,7 +32,10 @@ check. `browse-now` retains its independent component version.
 ### Stage an approved Desktop RC for internal testing
 
 The `stage_desktop_preview` input on `desktop-version-e2e` defaults to off.
-With release environment approval, it stages the two original qualified
+The stage runs on main. Before provisioning its credentials, configure and
+verify the dedicated `desktop-preview-publish` GitHub environment with a
+main-only branch policy and the required production reviewers. With that
+environment approved, the stage copies the two original qualified
 macOS installers in the separate private R2 bucket. It reads each object
 back and compares its size and SHA-256 with the packaged-version receipt
 before generating `desktop-preview-manifest`. The upload creates absent

@@ -26,6 +26,7 @@ export async function buildDesktopUpdateManifest({
   releaseNotes,
   pubDate,
   promotedFrom,
+  originalRelease,
   release,
   headObject,
 }) {
@@ -37,6 +38,8 @@ export async function buildDesktopUpdateManifest({
   if (promotedFrom) {
     requireCondition(promotedFrom.startsWith(version + '-rc')
       && /^[1-9]\d*$/.test(promotedFrom.slice(version.length + 3)), 'Invalid RC promotion identity');
+    requireCondition(originalRelease?.tagName === 'v' + promotedFrom && originalRelease.isPrerelease === true,
+      'The original RC release receipt is required');
   }
   requireCondition(Array.isArray(release?.assets) && release.assets.length === ARTIFACTS.length,
     'GA Release must contain exactly six assets');
@@ -50,6 +53,11 @@ export async function buildDesktopUpdateManifest({
     const digest = String(asset.digest || '');
     requireCondition(/^sha256:[a-f0-9]{64}$/.test(digest), `Missing SHA-256 digest for ${name}`);
     requireCondition(Number.isSafeInteger(asset.size) && asset.size > 0, `Invalid size for ${name}`);
+    if (promotedFrom && (platform === 'mac' || platform === 'mac_intel')) {
+      const original = originalRelease.assets?.filter((entry) => entry.name === assetName(promotedFrom));
+      requireCondition(original?.length === 1 && original[0].digest === digest && original[0].size === asset.size,
+        `Original RC artifact identity differs for ${name}`);
+    }
     const key = `app/${version}/${target}`;
     const head = await headObject(key);
     const etag = unquoteEtag(head?.ETag ?? head?.etag);
@@ -76,6 +84,7 @@ async function main() {
     'release-notes': { type: 'string' },
     'pub-date': { type: 'string' },
     'promoted-from': { type: 'string' },
+    'original-release-json': { type: 'string' },
     'release-json': { type: 'string' },
     output: { type: 'string' },
   } });
@@ -101,6 +110,8 @@ async function main() {
     releaseNotes: values['release-notes'],
     pubDate: values['pub-date'],
     promotedFrom: values['promoted-from'],
+    originalRelease: values['original-release-json']
+      ? JSON.parse(await readFile(values['original-release-json'], 'utf8')) : undefined,
     release,
     headObject: (key) => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
   });

@@ -417,7 +417,7 @@ class GAPromotionContractTest(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/desktop-update-control.yml').read_text()
         worker = (ROOT / 'scripts/desktop-update-operator-worker.mjs').read_text()
         config = (ROOT / 'wrangler.desktop-update-operator.jsonc').read_text()
-        self.assertIn('environment: release-publish', workflow)
+        self.assertIn("startsWith(inputs.action, 'preview_') && 'desktop-preview-publish' || 'release-publish'", workflow)
         self.assertIn('expected_revision', workflow)
         self.assertIn('operation_id', workflow)
         self.assertIn('Delete short-lived operator Worker', workflow)

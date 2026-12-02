@@ -71,8 +71,9 @@ permissions:
 
 jobs:
   operate:
+    if: "!startsWith(inputs.action, 'preview_') || github.ref == 'refs/heads/main'"
     runs-on: ubuntu-22.04
-    environment: release-publish
+    environment: ${{ startsWith(inputs.action, 'preview_') && 'desktop-preview-publish' || 'release-publish' }}
     env:
       ACTION: ${{ inputs.action }}
       ALLOW_PUBLISHED_GA: ${{ inputs.allow_published_ga }}
@@ -209,10 +210,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          MEM_READ_TOKEN: ${{ secrets.MEM_REPO_TOKEN }}
         run: |
           set -euo pipefail
           gh release view "v${GA}" --repo "$REPO" \
-            --json tagName,isDraft,isPrerelease,assets > /tmp/ga-release.json
+            --json tagName,isDraft,isPrerelease,body,assets > /tmp/ga-release.json
           jq -e --arg ga "v${GA}" --argjson recovery "$ALLOW_PUBLISHED_GA" '
             .tagName == $ga and .isPrerelease == false and
             (.assets | type) == "array" and (.assets | length) == 6 and
@@ -220,9 +222,23 @@ jobs:
           ' /tmp/ga-release.json >/dev/null
           preview_operation="${PREVIEW_OPERATION:-}"
           if [[ -z "$preview_operation" ]]; then preview_operation='{}'; fi
-          promoted_from="$(jq -er '.promoted_from // ""' <<< "$preview_operation")"
+          requested="$(jq -er '.promoted_from // ""' <<< "$preview_operation")"
+          recorded="$(jq -r '[(.body // "") | scan("<!-- nmem-desktop-promoted-from:v([0-9.]+-rc[1-9][0-9]*) -->")][0][0] // ""' /tmp/ga-release.json)"
+          if [[ -n "$requested" && -n "$recorded" && "$requested" != "$recorded" ]]; then
+            echo '::error::Requested RC differs from the recorded GA promotion.'
+            exit 1
+          fi
+          promoted_from="${recorded:-$requested}"
           promotion=()
-          if [[ -n "$promoted_from" ]]; then promotion+=(--promoted-from "$promoted_from"); fi
+          if [[ -n "$promoted_from" ]]; then
+            [[ "$promoted_from" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc[1-9][0-9]*$ ]]
+            [[ -n "$MEM_READ_TOKEN" ]]
+            observed="$(GH_TOKEN="$MEM_READ_TOKEN" gh api "repos/nowledge-co/mem/commits/v$promoted_from" --jq .sha)"
+            [[ "$observed" == "$SOURCE_SHA" ]]
+            gh release view "v$promoted_from" --repo "$REPO" \
+              --json tagName,isPrerelease,assets > /tmp/original-rc-release.json
+            promotion+=(--promoted-from "$promoted_from" --original-release-json /tmp/original-rc-release.json)
+          fi
           node scripts/build-desktop-update-manifest.mjs \
             --version "$GA" \
             --source-sha "$SOURCE_SHA" \
