@@ -238,10 +238,15 @@ jobs:
             --output /tmp/desktop-update-manifest.json
           )
           if [[ -n "$promoted_from" ]]; then
-            [[ "$promoted_from" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc[1-9][0-9]*$ ]]
-            [[ -n "$MEM_READ_TOKEN" ]]
+            if [[ ! "$promoted_from" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc[1-9][0-9]*$ || -z "$MEM_READ_TOKEN" ]]; then
+              echo '::error::RC provenance requires a canonical source RC and access to the product repository.'
+              exit 1
+            fi
             observed="$(GH_TOKEN="$MEM_READ_TOKEN" gh api "repos/nowledge-co/mem/commits/v$promoted_from" --jq .sha)"
-            [[ "$observed" == "$SOURCE_SHA" ]]
+            if [[ "$observed" != "$SOURCE_SHA" ]]; then
+              echo '::error::The source RC tag does not resolve to the expected product commit.'
+              exit 1
+            fi
             gh release view "v$promoted_from" --repo "$REPO" \
               --json tagName,isPrerelease,assets > /tmp/original-rc-release.json
             manifest_args+=(--promoted-from "$promoted_from" --original-release-json /tmp/original-rc-release.json)
