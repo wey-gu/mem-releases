@@ -1792,9 +1792,23 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          umask 000
-          sed -i '2i umask 000' scripts/build-linux-packages.sh
+          umask 022
           chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          mkdir -p "$HOME/.cache/tauri"
+          if [[ ! -x "$HOME/.cache/tauri/appimagetool.real" ]]; then
+            curl -fsSL --retry 3 -o "$HOME/.cache/tauri/appimagetool.real" \
+              https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            chmod +x "$HOME/.cache/tauri/appimagetool.real"
+          fi
+          cat > "$HOME/.cache/tauri/appimagetool" <<'WRAP'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          appdir=""
+          for a in "$@"; do case "$a" in -*) ;; *) appdir="$a" ;; esac; done
+          if [[ -n "$appdir" && -d "$appdir" ]]; then chmod -R a+rX "$appdir" 2>/dev/null || true; fi
+          exec "$HOME/.cache/tauri/appimagetool.real" "$@"
+          WRAP
+          chmod +x "$HOME/.cache/tauri/appimagetool"
           ./scripts/build-linux-packages.sh --deb --appimage
 
       - name: Locate artifacts
@@ -2303,9 +2317,23 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          umask 000
-          sed -i '2i umask 000' scripts/build-linux-packages.sh
+          umask 022
           chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          mkdir -p "$HOME/.cache/tauri"
+          if [[ ! -x "$HOME/.cache/tauri/appimagetool.real" ]]; then
+            curl -fsSL --retry 3 -o "$HOME/.cache/tauri/appimagetool.real" \
+              https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            chmod +x "$HOME/.cache/tauri/appimagetool.real"
+          fi
+          cat > "$HOME/.cache/tauri/appimagetool" <<'WRAP'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          appdir=""
+          for a in "$@"; do case "$a" in -*) ;; *) appdir="$a" ;; esac; done
+          if [[ -n "$appdir" && -d "$appdir" ]]; then chmod -R a+rX "$appdir" 2>/dev/null || true; fi
+          exec "$HOME/.cache/tauri/appimagetool.real" "$@"
+          WRAP
+          chmod +x "$HOME/.cache/tauri/appimagetool"
           ./scripts/build-linux-packages.sh --deb --appimage
 
       # Bundle libvulkan.so.1 into the AppImage so it self-contains the loader
