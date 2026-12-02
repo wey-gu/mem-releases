@@ -1801,7 +1801,7 @@ jobs:
           DEB="$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
           dpkg-deb -x "$DEB" "$APPDIR"
           EXE="$(find "$APPDIR/usr/bin" -maxdepth 1 -type f -perm -u+x | head -1)"
-          ln -sf "/usr/bin/$(basename "$EXE")" "$APPDIR/AppRun"
+          ln -sf "usr/bin/$(basename "$EXE")" "$APPDIR/AppRun"
           DESKTOP="$(find "$APPDIR/usr/share/applications" -maxdepth 1 -name '*.desktop' | head -1)"
           cp "$DESKTOP" "$APPDIR/"
           ICON="$(find "$APPDIR/usr/share/icons/hicolor/128x128/apps" -maxdepth 1 -name '*.png' | head -1)"
