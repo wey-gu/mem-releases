@@ -275,7 +275,7 @@ class PackagedVersionContract(unittest.TestCase):
             root = Path(directory)
             originals = {}
             for platform in PLATFORMS:
-                receipt = dict(template, platform=platform, app_output=f"Nowledge Mem 0.10.104 ({platform})",
+                receipt = dict(template, platform=platform, app_output=f"Nowledge Mem 0.10.104-rc2 ({platform})",
                                artifact_id=identity["artifacts"][PLATFORM_ARTIFACTS[platform]])
                 if platform == 'win':
                     receipt['app_command'] = [r'C:\fixture\Nowledge Mem\nowledge-mem.exe']
@@ -300,6 +300,8 @@ class PackagedVersionContract(unittest.TestCase):
                                ("build_workflow_sha", "d" * 40), ("build_attempt", "2"),
                                ("server_output", ""), ("server_output", "nmem-server 0.10.103"),
                                ("platform", "win"), ("app_output", "Nowledge Mem 0 (mac)"),
+                               ("app_output", f"Nowledge Mem 0.10.104 ({originals[first]['platform']})"),
+                               ("app_output", f"Nowledge Mem 0.10.104-rc1 ({originals[first]['platform']})"),
                                ("cli_output", "nmem 0.10.103"),
                                ("health_details", {"version": "0.10.104", "build_sha": "unknown"})):
                 mutant = copy.deepcopy(originals[first])

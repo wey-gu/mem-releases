@@ -235,10 +235,16 @@ def validate_server_output(output, version, source_sha):
     require(markers == [f"nmem-build-sha:{source_sha}"], "Packaged server build SHA mismatch")
 
 
+def app_release_version(base_version, release_tag):
+    require(re.fullmatch(rf"v{re.escape(base_version)}(?:-rc[1-9][0-9]*)?", release_tag) is not None,
+            "Release identity mismatch")
+    return release_tag[1:]
+
+
 def verify(args):
     require(VERSION.fullmatch(args.version) is not None, "Expected a concrete nonzero version")
     require(re.fullmatch(r"[0-9a-f]{40}", args.source_sha) is not None, "Expected a full source SHA")
-    require(re.fullmatch(rf"v{re.escape(args.version)}(?:-rc[1-9][0-9]*)?", args.release_tag) is not None, "Release identity mismatch")
+    app_version = app_release_version(args.version, args.release_tag)
     require(re.fullmatch(r"[0-9a-f]{40}", args.build_workflow_sha) is not None, "Expected build workflow SHA")
     require(args.build_attempt.isdigit() and int(args.build_attempt) > 0, "Invalid build attempt")
     require(args.artifact_id.isdigit() and int(args.artifact_id) > 0, "Invalid artifact ID")
@@ -264,7 +270,7 @@ def verify(args):
     windows_registration = windows_package_registration(app[0], args.version) if args.platform == "win" else None
     env.update(package_env)
     app_output = command([*app, "--version"], env=env, timeout=20)
-    require(app_output == f"Nowledge Mem {args.version} ({args.platform})", f"App identity mismatch: {app_output!r}")
+    require(app_output == f"Nowledge Mem {app_version} ({args.platform})", f"App identity mismatch: {app_output!r}")
     server = bundled_server(resources, args.platform)
     server_output = command([server, "--version"], env=env, timeout=20)
     validate_server_output(server_output, args.version, args.source_sha)

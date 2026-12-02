@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 
-from verify_packaged_desktop import bundled_server, command, installed_app, require
+from verify_packaged_desktop import app_release_version, bundled_server, command, installed_app, require
 from verify_packaged_desktop import runtime_is_ready, validate_server_output
 
 
@@ -343,7 +343,8 @@ def run(args):
     try:
         app, resources, _ = installed_app(args, args.work)
         app_output = command([*app, "--version"], timeout=30)
-        require(app_output == f"Nowledge Mem {args.version} ({args.platform})", "Original App identity mismatch")
+        version = app_release_version(args.version, args.release_tag)
+        require(app_output == f"Nowledge Mem {version} ({args.platform})", "Original App identity mismatch")
         record.update(app_command=[str(x) for x in app], app_output=app_output)
         binary = bundled_server(resources, args.platform)
         record.update(server=str(binary), server_sha256=digest(binary))

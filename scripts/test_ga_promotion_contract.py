@@ -1249,6 +1249,34 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
         self.assertIn("only accepted with tag=nightly", result.stdout + result.stderr)
         self.assertEqual(values, {})
 
+    def test_desktop_builds_stamp_the_rc_version_from_the_exact_source_tag(self):
+        for release in ("0.10.102-rc1", "0.10.102-rc2", "0.10.102-rc10"):
+            result, values, _, _ = self.resolve(
+                "repository_dispatch", PAYLOAD_REF=f"v{release}", PAYLOAD_VERSION=release,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["rc_version"], release)
+        result, values, _, _ = self.resolve(
+            "repository_dispatch", PAYLOAD_REF="v0.10.102-rc1", PAYLOAD_VERSION="0.10.102-rc2",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(values, {})
+        for release in ("0.10.102", "0.10.102-beta1", "0.10.102-ci1"):
+            result, values, _, _ = self.resolve("push", PUSH_REF=f"v{release}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["rc_version"], "")
+        for job, step in (
+            ("build-macos-arm64", "Build (arm64, rust backend, signed, notarized)"),
+            ("build-macos-x86_64", "Build (x86_64, rust backend, signed, notarized)"),
+            ("build-windows", "Build Tauri (NSIS)"),
+            ("build-windows-vulkan", "Build Tauri (NSIS)"),
+            ("build-linux-deb-appimage", "Build .deb + .AppImage (Tauri native)"),
+            ("build-linux-vulkan", "Build .deb + .AppImage (Tauri native)"),
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(self.step(job, name=step)["env"]["NMEM_DESKTOP_RC_VERSION"],
+                                 "${{ needs.meta.outputs.rc_version }}")
+
     def test_nightly_pins_one_commit_and_never_publishes(self):
         for event, env, ref in (
             ("workflow_dispatch", {"DISPATCH_TAG": "nightly"}, "main"),

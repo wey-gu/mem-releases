@@ -304,6 +304,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      rc_version: ${{ steps.resolve.outputs.rc_version }}
       source_ref: ${{ steps.resolve.outputs.source_ref }}
       is_dry_run: ${{ steps.resolve.outputs.is_dry_run }}
       run_publish: ${{ steps.resolve.outputs.run_publish }}
@@ -417,7 +418,16 @@ jobs:
           # Normalize VULKAN to a strict true/false ("" from a non-dispatch
           # trigger becomes false). NEVER touches publish/updater.
           if [[ "$VULKAN" == "true" ]]; then VULKAN="true"; else VULKAN="false"; fi
+          RC_VERSION=""
+          if [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc[1-9][0-9]*$ ]]; then
+            if [[ "$SOURCE_REF" != "v$VERSION" ]]; then
+              echo "::error::RC version must be derived from its matching source tag."
+              exit 1
+            fi
+            RC_VERSION="$VERSION"
+          fi
           echo "version=$VERSION"        >> "$GITHUB_OUTPUT"
+          echo "rc_version=$RC_VERSION" >> "$GITHUB_OUTPUT"
           echo "source_ref=$SOURCE_REF"  >> "$GITHUB_OUTPUT"
           echo "is_dry_run=$DRY"         >> "$GITHUB_OUTPUT"
           echo "run_publish=$PUBLISH"    >> "$GITHUB_OUTPUT"
@@ -888,6 +898,8 @@ jobs:
 
       - name: Build (arm64, rust backend, signed, notarized)
         working-directory: nowledge-graph
+        env:
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           set -euo pipefail
           unset APPLE_CERTIFICATE
@@ -1160,6 +1172,8 @@ jobs:
 
       - name: Build (x86_64, rust backend, signed, notarized)
         working-directory: nowledge-graph
+        env:
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           set -euo pipefail
           unset APPLE_CERTIFICATE
@@ -1517,6 +1531,8 @@ jobs:
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
         shell: pwsh
+        env:
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: npm run tauri:build:windows
 
       - name: Locate + rename installer
@@ -1791,6 +1807,7 @@ jobs:
         # FUSE blocked by kernel module changes).
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
@@ -2091,6 +2108,8 @@ jobs:
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
         shell: pwsh
+        env:
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: npm run tauri:build:windows
 
       - name: Locate + rename installer (-vulkan)
@@ -2300,6 +2319,7 @@ jobs:
         working-directory: nowledge-graph
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
         run: |
           chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
           ./scripts/build-linux-packages.sh --deb --appimage
