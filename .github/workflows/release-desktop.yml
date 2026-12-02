@@ -1791,7 +1791,9 @@ jobs:
         # FUSE blocked by kernel module changes).
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: ./scripts/build-linux-packages.sh --deb --appimage
+        run: |
+          chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          ./scripts/build-linux-packages.sh --deb --appimage
 
       - name: Locate artifacts
         id: locate
@@ -2298,7 +2300,9 @@ jobs:
         working-directory: nowledge-graph
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: ./scripts/build-linux-packages.sh --deb --appimage
+        run: |
+          chmod -R a+rX src-tauri/rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          ./scripts/build-linux-packages.sh --deb --appimage
 
       # Bundle libvulkan.so.1 into the AppImage so it self-contains the loader
       # and runs on minimal/headless systems that lack the distro vulkan-loader
