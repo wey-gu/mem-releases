@@ -446,6 +446,68 @@ class GAPromotionContractTest(unittest.TestCase):
             workflow,
         )
 
+    def test_preview_resolves_the_original_artifacts_from_a_successful_acceptance(self):
+        workflow = workflow_text("desktop-update-control.yml")
+        self.assertNotIn("stage-desktop-preview:", workflow_text("desktop-version-e2e.yml"))
+        self.assertNotIn("desktop-preview-manifest --dir", workflow)
+        self.assertIn("'.preview == $expected[0]'", workflow)
+        self.assertLess(workflow.index("name: Read and validate exact pre-state"),
+                        workflow.index("name: Prepare the private preview in this publish job"))
+        self.assertLess(workflow.index("name: Prepare the private preview in this publish job"),
+                        workflow.index("name: Apply one audited authority transition"))
+        self.assertIn("if: inputs.action != 'status' && !startsWith(inputs.action, 'preview_')",
+                      workflow.split("name: Upload the authority receipt", 1)[1])
+        shell = step_script(job_section(workflow, "operate"), "Resolve the accepted Desktop preview build")
+        repo = "wey-gu/mem-releases"
+        operation = {"verification_run_id": "123", "version": "1.1.0-rc2", "source_sha": "a" * 40}
+        identity = {
+            "source_sha": operation["source_sha"], "rc_version": operation["version"],
+            "release_tag": "v" + operation["version"],
+            "run": {"id": 456, "run_attempt": 2, "head_sha": "b" * 40, "status": "completed",
+                    "conclusion": "success", "repository": {"full_name": repo},
+                    "path": ".github/workflows/release-desktop.yml", "created_at": "2026-12-03T12:00:00Z"},
+            "artifacts": [{"name": name, "id": art, "expired": False}
+                          for name, art in (("macos-arm64", 789), ("macos-x86_64", 790))],
+        }
+        run = {"id": 123, "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+               "head_branch": "main", "path": ".github/workflows/desktop-version-e2e.yml",
+               "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 3}
+        accepted = {"name": "accepted", "status": "completed", "conclusion": "success",
+                    "run_id": 123, "run_attempt": 3}
+        for case, run_changes, job_changes in (
+            ("qualified", {}, {}), ("fork", {"head_repository": {"full_name": "other/repo"}}, {}),
+            ("skipped acceptance", {}, {"conclusion": "skipped"}), ("stale attempt", {}, {"run_attempt": 2}),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                gh = root / "gh"
+                gh.write_text(textwrap.dedent("""\
+                    #!/bin/sh
+                    case "$*" in
+                      *"/attempts/3/jobs?"*) printf '%s' "$TEST_JOB" ;;
+                      api*) printf '%s' "$TEST_RUN" ;;
+                      *"--name desktop-build-identity"*) printf '%s' "$TEST_BUILD" > "$TEST_IDENTITY" ;;
+                      *"--name version-e2e-mac"*) exit 0 ;;
+                      *) exit 2 ;;
+                    esac
+                    """))
+                gh.chmod(0o755)
+                evidence = root / "evidence"
+                output = root / "output"
+                env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], REPO=repo,
+                           PREVIEW_OPERATION=json.dumps(operation), TEST_RUN=json.dumps({**run, **run_changes}),
+                           TEST_JOB=json.dumps({"jobs": [{**accepted, **job_changes}]}),
+                           TEST_BUILD=json.dumps(identity), GITHUB_OUTPUT=str(output),
+                           TEST_IDENTITY=str(evidence / "desktop-build-identity.json"))
+                result = subprocess.run(["bash", "-c", shell.replace("/tmp/preview", str(evidence))],
+                                        env=env, capture_output=True, text=True)
+                if case == "qualified":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().splitlines(), ["build_run_id=456", "artifact_ids=789,790"])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+
     def test_prepare_release_visibility_requires_explicit_public_recovery(self):
         section = job_section(workflow_text('desktop-update-control.yml'), 'operate')
         shell = step_script(section, 'Build exact candidate manifest')

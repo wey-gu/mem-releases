@@ -26,19 +26,23 @@ async function digest(stream) {
 }
 
 export async function prepareDesktopPreview(plan, store) {
-  const { version, source_sha, release_notes, pub_date, build_run_id, platforms } = plan;
+  const { version, source_sha, release_notes, pub_date, build_run_id, build_workflow_sha, build_attempt, platforms } = plan;
   requireThat(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc[1-9]\d*$/.test(version), 'Expected a full RC version');
   requireThat(typeof source_sha === 'string' && /^[a-f0-9]{40}$/.test(source_sha), 'Expected a full Mem source SHA');
   requireThat(typeof build_run_id === 'string' && /^[1-9]\d*$/.test(build_run_id), 'Expected the exact build run ID');
+  requireThat(typeof build_workflow_sha === 'string' && /^[a-f0-9]{40}$/.test(build_workflow_sha)
+    && typeof build_attempt === 'string' && /^[1-9]\d*$/.test(build_attempt), 'Expected the exact build workflow SHA and attempt');
   requireThat(typeof release_notes === 'string' && release_notes.length <= 8000 && Number.isFinite(Date.parse(pub_date)), 'Invalid release notes or timestamp');
   requireThat(platforms && Object.keys(platforms).sort().join() === Object.keys(PLATFORMS).sort().join(), 'Both macOS platforms are required');
   const checked = [];
   for (const [platform, target] of Object.entries(PLATFORMS)) {
-    const { package: file, receipt: proof } = platforms[platform];
+    const { package: file, receipt: proof, artifact_id } = platforms[platform];
+    requireThat(typeof artifact_id === 'string' && /^[1-9]\d*$/.test(artifact_id), 'Expected an immutable macOS artifact ID');
     const receipt = JSON.parse(await readFile(proof, 'utf8'));
     requireThat(receipt.schema === 1 && receipt.passed === true && receipt.platform === platform
       && receipt.release_tag === 'v' + version && receipt.source_sha === source_sha
-      && receipt.build_run_id === build_run_id
+      && receipt.build_run_id === build_run_id && receipt.build_workflow_sha === build_workflow_sha
+      && receipt.build_attempt === build_attempt && receipt.artifact_id === artifact_id
       && receipt.build_release_output === 'Nowledge Mem ' + version + ' (' + platform + ')',
     'Packaged Desktop receipt does not qualify ' + platform);
     const local = await stat(file);

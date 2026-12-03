@@ -2,6 +2,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
+const PUBLIC_ERROR_CODES = new Set([
+  'method_not_allowed', 'operator_expired', 'operator_denied', 'operator_upstream_redirect',
+  'operator_identity_mismatch', 'operator_gateway_unavailable',
+  'desktop_update_protocol_unsupported', 'desktop_update_request_invalid',
+  'desktop_update_operator_denied', 'desktop_update_control_unavailable',
+  'desktop_update_revision_conflict', 'desktop_update_operation_conflict',
+  'desktop_update_transition_invalid', 'desktop_update_artifact_unready',
+  'desktop_update_identity_conflict', 'desktop_update_preview_denied', 'desktop_update_preview_target_changed',
+]);
+
 const { values } = parseArgs({
   options: {
     input: { type: 'string' },
@@ -28,10 +38,26 @@ try {
     body: JSON.stringify(request),
   });
   const result = await response.json();
-  await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`);
-  console.log(JSON.stringify(result, null, 2));
+  await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
+  const summary = { ok: response.ok, http_status: response.status };
+  if (response.ok && result && Number.isSafeInteger(result.revision)) summary.revision = result.revision;
+  if (response.ok && ['uninitialized', 'stable', 'completed', 'draft', 'published', 'held', 'stopped', 'recovered'].includes(result?.mode)) {
+    summary.mode = result.mode;
+  }
+  const stableVersion = result?.stable?.version ?? result?.stable_version;
+  if (response.ok && typeof stableVersion === 'string' && /^\d+\.\d+\.\d+$/.test(stableVersion)) {
+    summary.stable_version = stableVersion;
+  }
+  const candidateVersion = result?.candidate?.version ?? result?.candidate_version;
+  if (response.ok && typeof candidateVersion === 'string' && /^\d+\.\d+\.\d+$/.test(candidateVersion)) {
+    summary.candidate_version = candidateVersion;
+  }
+  if (!response.ok && PUBLIC_ERROR_CODES.has(result?.error_code)) {
+    summary.error_code = result.error_code;
+  }
+  console.log(JSON.stringify(summary));
   if (!response.ok) process.exitCode = 1;
-} catch (error) {
-  console.error(error instanceof Error ? error.message : 'Operator invocation failed');
+} catch {
+  console.error('Operator invocation failed');
   process.exitCode = 1;
 }

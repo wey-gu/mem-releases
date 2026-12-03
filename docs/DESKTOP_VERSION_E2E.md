@@ -29,22 +29,26 @@ through `--build-release-version`. This value is bound in every platform
 receipt. Historical source without the stamp retains the numeric version
 check. `browse-now` retains its independent component version.
 
-### Stage an approved Desktop RC for internal testing
+### Publish an accepted Desktop RC for internal testing
 
-The `stage_desktop_preview` input on `desktop-version-e2e` defaults to off.
-The stage runs on main. Before provisioning its credentials, configure and
-verify the dedicated `desktop-preview-publish` GitHub environment with a
-main-only branch policy and the required production reviewers. With that
-environment approved, the stage copies the two original qualified
-macOS installers in the separate private R2 bucket. It reads each object
-back and compares its size and SHA-256 with the packaged-version receipt
-before generating `desktop-preview-manifest`. The upload creates absent
-objects and refuses replacement with different bytes. Staging alone does
-not offer an update.
+Use the audited `desktop-update-control` action `preview_publish` on main.
+Before provisioning its credentials, configure and verify the dedicated
+`desktop-preview-publish` GitHub environment with a main-only branch policy
+and the required production reviewers. Pass `verification_run_id` as a JSON
+string, the full RC `version`, and `source_sha` in `preview_operation`.
+Use the exact observed authority revision for the mutation.
 
-Use the audited `desktop-update-control` action `preview_publish` to offer
-that manifest, with its successful verification run ID, full RC version,
-source SHA and observed authority revision. Use `preview_withdraw` to retire
+After the environment approves the job, it requires a successful
+`desktop-version-e2e` acceptance on main. It downloads both original Mac
+artifacts by ID and checks their build attempt, workflow SHA and package
+digests against their installed-version receipts. In that same job it copies
+the installers to the private R2 bucket, reads back their sizes and hashes,
+and submits the locally generated manifest. The upload refuses to replace
+existing objects with different bytes. The job compares the complete manifest
+with authority readback. Full preview status and operator receipts stay out
+of public job logs and artifacts. The authority keeps the operation audit.
+
+Use `preview_withdraw` to retire
 the offer or `preview_revoke` to revoke the active enrollment. Both GA promotion
 workflows record the exact source RC in the draft release. The prepare action
 uses that record to verify the source commit and both macOS installers, including

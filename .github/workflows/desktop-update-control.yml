@@ -55,7 +55,7 @@ on:
         required: false
         type: string
       preview_operation:
-        description: 'Preview JSON: publish uses manifest_run_id, version, source_sha; grant uses credential_sha256 and expires_at; GA prepare may use promoted_from'
+        description: 'Preview JSON: publish uses verification_run_id (string), version and source_sha; grant uses credential_sha256 and expires_at; GA prepare may use promoted_from'
         required: false
         default: '{}'
         type: string
@@ -143,8 +143,8 @@ jobs:
           if [[ "$ACTION" == preview_* ]]; then
             jq -e --arg action "$ACTION" '
               if $action == "preview_publish" then
-                keys == ["manifest_run_id","source_sha","version"] and
-                (.manifest_run_id | test("^[1-9][0-9]*$")) and
+                keys == ["source_sha","verification_run_id","version"] and
+                (.verification_run_id | type == "string" and test("^[1-9][0-9]*$")) and
                 (.source_sha | test("^[a-f0-9]{40}$")) and
                 (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-rc[1-9][0-9]*$"))
               elif $action == "preview_grant" then
@@ -254,22 +254,59 @@ jobs:
           node scripts/build-desktop-update-manifest.mjs "${manifest_args[@]}"
           VERIFY_RELEASE_VERSION="$GA" node scripts/verify-ga-delivery.mjs --apt-only
 
-      - name: Resolve the qualified preview manifest
+      - name: Resolve the accepted Desktop preview build
+        id: preview-evidence
         if: inputs.action == 'preview_publish'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          run_id="$(jq -er '.manifest_run_id' <<< "$PREVIEW_OPERATION")"
-          gh api "repos/$REPO/actions/runs/$run_id" |
-            jq -e --arg repo "$REPO" '.repository.full_name == $repo and
-              .head_branch == "main" and .path == ".github/workflows/desktop-version-e2e.yml" and
-              .event == "workflow_dispatch" and .conclusion == "success"' >/dev/null
-          gh run download "$run_id" --repo "$REPO" --name desktop-preview-manifest --dir /tmp/preview
-          jq -e --argjson operation "$PREVIEW_OPERATION" '
-            .source_sha == $operation.source_sha and .version == $operation.version
-          ' /tmp/preview/preview-manifest.json >/dev/null
+          umask 077
+          mkdir -p /tmp/preview
+          run_id="$(jq -er '.verification_run_id' <<< "$PREVIEW_OPERATION")"
+          attempt="$(gh api "repos/$REPO/actions/runs/$run_id" |
+            jq -er --arg repo "$REPO" --arg id "$run_id" '
+              select((.id | tostring) == $id and .repository.full_name == $repo and
+                .head_repository.full_name == $repo and .head_branch == "main" and
+                .path == ".github/workflows/desktop-version-e2e.yml" and
+                .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success")
+              | .run_attempt | select(type == "number" and . > 0) | tostring
+            ')"
+          gh api "repos/$REPO/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" |
+            jq -e --arg id "$run_id" --arg attempt "$attempt" '
+              any(.jobs[]; .name == "accepted" and .status == "completed" and .conclusion == "success" and
+                (.run_id | tostring) == $id and (.run_attempt | tostring) == $attempt)
+            ' >/dev/null
+          gh run download "$run_id" --repo "$REPO" --name desktop-build-identity --dir /tmp/preview
+          gh run download "$run_id" --repo "$REPO" --name version-e2e-mac --name version-e2e-mac_intel --dir /tmp/preview/receipts
+          jq -e --arg repo "$REPO" --argjson operation "$PREVIEW_OPERATION" '
+            def artifact_id($name):
+              [.artifacts[] | select(.name == $name and .expired == false) | (.id | tostring)
+                | select(test("^[1-9][0-9]*$"))] | select(length == 1) | .[0];
+            select(.source_sha == $operation.source_sha and .rc_version == $operation.version and
+              .release_tag == ("v" + $operation.version) and .run.repository.full_name == $repo and
+              .run.path == ".github/workflows/release-desktop.yml" and
+              .run.status == "completed" and .run.conclusion == "success")
+            | {
+                version: .rc_version, source_sha, pub_date: .run.created_at,
+                build_run_id: (.run.id | tostring), build_attempt: (.run.run_attempt | tostring),
+                build_workflow_sha: .run.head_sha,
+                artifact_ids: {mac: artifact_id("macos-arm64"), mac_intel: artifact_id("macos-x86_64")}
+              }
+            | select((.build_run_id | test("^[1-9][0-9]*$")) and
+                (.build_attempt | test("^[1-9][0-9]*$")) and (.build_workflow_sha | test("^[a-f0-9]{40}$")))
+          ' /tmp/preview/desktop-build-identity.json > /tmp/preview/build.json
+          jq -r '"build_run_id=\(.build_run_id)\nartifact_ids=\(.artifact_ids.mac),\(.artifact_ids.mac_intel)"' \
+            /tmp/preview/build.json >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        if: inputs.action == 'preview_publish'
+        with:
+          artifact-ids: ${{ steps.preview-evidence.outputs.artifact_ids }}
+          path: /tmp/preview/packages
+          run-id: ${{ steps.preview-evidence.outputs.build_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Install pinned Wrangler
         run: npm install --no-save --ignore-scripts --no-audit --no-fund wrangler@4.131.0
@@ -336,6 +373,35 @@ jobs:
           elif [[ "$ACTION" == "publish" || "$ACTION" == "complete" ]]; then
             jq -e --arg ga "$GA" '.candidate.version == $ga' /tmp/pre-state.json >/dev/null
           fi
+
+      - name: Prepare the private preview in this publish job
+        if: inputs.action == 'preview_publish'
+        env:
+          DESKTOP_PREVIEW_R2_BUCKET: ${{ secrets.DESKTOP_PREVIEW_R2_BUCKET }}
+          DESKTOP_PREVIEW_R2_ACCESS_KEY_ID: ${{ secrets.DESKTOP_PREVIEW_R2_ACCESS_KEY_ID }}
+          DESKTOP_PREVIEW_R2_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_PREVIEW_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("/tmp/preview")
+          build = json.loads((root / "build.json").read_text())
+          artifact_ids = build.pop("artifact_ids")
+          platforms = {}
+          for platform, artifact in (("mac", "macos-arm64"), ("mac_intel", "macos-x86_64")):
+              packages = list((root / "packages" / artifact).rglob("*.dmg"))
+              receipts = list((root / "receipts" / f"version-e2e-{platform}").rglob(f"{platform}.json"))
+              if len(packages) != 1 or len(receipts) != 1:
+                  raise SystemExit(f"Expected one qualified package and receipt for {platform}")
+              platforms[platform] = {"package": str(packages[0]), "receipt": str(receipts[0]),
+                                     "artifact_id": artifact_ids[platform]}
+          plan = {**build, "platforms": platforms, "release_notes": f"Nowledge Mem {build['version']}"}
+          (root / "preview-plan.json").write_text(json.dumps(plan))
+          PY
+          node scripts/prepare-desktop-preview.mjs --input /tmp/preview/preview-plan.json --output /tmp/preview/preview-manifest.json
 
       - name: Verify the published candidate before accepting it
         if: inputs.action == 'complete'
@@ -465,7 +531,7 @@ jobs:
             fi
           fi
           if [[ "$ACTION" == "preview_publish" ]]; then
-            jq -e --slurpfile expected /tmp/preview/preview-manifest.json '.preview.version == $expected[0].version' /tmp/post-state.json >/dev/null
+            jq -e --slurpfile expected /tmp/preview/preview-manifest.json '.preview == $expected[0]' /tmp/post-state.json >/dev/null
           elif [[ "$ACTION" == "preview_withdraw" ]]; then
             jq -e '.preview == null' /tmp/post-state.json >/dev/null
           elif [[ "$ACTION" == "preview_grant" ]]; then
@@ -475,7 +541,7 @@ jobs:
           fi
 
       - name: Persist the authority receipt
-        if: inputs.action != 'status'
+        if: inputs.action != 'status' && !startsWith(inputs.action, 'preview_')
         run: |
           set -euo pipefail
           mkdir -p /tmp/desktop-update-receipt
@@ -489,7 +555,7 @@ jobs:
           fi
 
       - name: Upload the authority receipt
-        if: inputs.action != 'status'
+        if: inputs.action != 'status' && !startsWith(inputs.action, 'preview_')
         uses: actions/upload-artifact@v4
         with:
           name: desktop-update-receipt-${{ inputs.operation_id }}

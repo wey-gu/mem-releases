@@ -20,17 +20,10 @@ on:
         description: Exact 40-hex Mem RELEASE_SHA
         required: true
         type: string
-      stage_desktop_preview:
-        description: Stage a qualified RC in the private Desktop preview bucket
-        required: false
-        default: false
-        type: boolean
   pull_request:
     paths:
       - .github/workflows/desktop-version-e2e.yml
       - scripts/desktop_version_receipts.py
-      - scripts/prepare-desktop-preview.mjs
-      - scripts/test_prepare_desktop_preview.mjs
       - scripts/verify_packaged_desktop.py
       - scripts/test_verify_packaged_desktop.py
       - scripts/install_desktop_version_runtime.py
@@ -52,13 +45,6 @@ jobs:
       - run: |
           python -m unittest discover -s scripts -p test_verify_packaged_desktop.py -v
           python -m unittest discover -s scripts -p test_install_desktop_version_runtime.py -v
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          node --test scripts/test_prepare_desktop_preview.mjs
       - name: Diagnose Ubuntu runtime DNS
         if: github.event_name == 'pull_request'
         run: |
@@ -94,7 +80,6 @@ jobs:
     outputs:
       version: ${{ steps.identity.outputs.version }}
       rc_version: ${{ steps.identity.outputs.rc_version }}
-      producer_created_at: ${{ steps.identity.outputs.producer_created_at }}
       build_workflow_sha: ${{ steps.identity.outputs.build_workflow_sha }}
       build_attempt: ${{ steps.identity.outputs.build_attempt }}
       artifacts: ${{ steps.identity.outputs.artifacts }}
@@ -164,7 +149,6 @@ jobs:
           with open(env['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'version={match.group(1)}\n')
               output.write(f'rc_version={rc_version}\n')
-              output.write(f'producer_created_at={run["created_at"]}\n')
               output.write(f'build_workflow_sha={run["head_sha"]}\n')
               output.write(f'build_attempt={run["run_attempt"]}\n')
               output.write(f'artifacts={json.dumps(selected)}\n')
@@ -339,68 +323,3 @@ jobs:
           BUILD_ATTEMPT: ${{ needs.identity.outputs.build_attempt }}
           ARTIFACTS: ${{ needs.identity.outputs.artifacts }}
         run: python3 scripts/desktop_version_receipts.py receipts
-
-  stage-desktop-preview:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.stage_desktop_preview
-    needs: [identity, accepted]
-    environment: desktop-preview-publish
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ fromJSON(needs.identity.outputs.artifacts)['macos-arm64'] }},${{ fromJSON(needs.identity.outputs.artifacts)['macos-x86_64'] }}
-          path: packages
-          run-id: ${{ inputs.build_run_id }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: version-e2e-mac*
-          path: receipts
-      - name: Read back the two exact qualified packages from private storage
-        env:
-          RC_VERSION: ${{ needs.identity.outputs.rc_version }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-          PRODUCER_CREATED_AT: ${{ needs.identity.outputs.producer_created_at }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          DESKTOP_PREVIEW_R2_BUCKET: ${{ secrets.DESKTOP_PREVIEW_R2_BUCKET }}
-          DESKTOP_PREVIEW_R2_ACCESS_KEY_ID: ${{ secrets.DESKTOP_PREVIEW_R2_ACCESS_KEY_ID }}
-          DESKTOP_PREVIEW_R2_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_PREVIEW_R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, os
-
-          version = os.environ["RC_VERSION"]
-          assert version, "The exact release source must support the full Desktop RC stamp"
-          platforms = {}
-          for platform, artifact, architecture in (("mac", "macos-arm64", "aarch64"),
-                                                   ("mac_intel", "macos-x86_64", "x64")):
-              packages = list((Path("packages") / artifact).rglob(f"*{version}_{architecture}.dmg"))
-              receipts = list((Path("receipts") / f"version-e2e-{platform}").rglob(f"{platform}.json"))
-              assert len(packages) == len(receipts) == 1, platform
-              platforms[platform] = {"package": str(packages[0]), "receipt": str(receipts[0])}
-          plan = {"version": version, "source_sha": os.environ["SOURCE_SHA"],
-                  "build_run_id": os.environ["BUILD_RUN_ID"], "platforms": platforms,
-                  "pub_date": os.environ["PRODUCER_CREATED_AT"],
-                  "release_notes": f"Nowledge Mem {version}"}
-          Path("preview-plan.json").write_text(json.dumps(plan))
-          PY
-          node scripts/prepare-desktop-preview.mjs --input preview-plan.json --output preview-manifest.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-preview-manifest
-          path: preview-manifest.json
-          if-no-files-found: error
-          retention-days: 14
