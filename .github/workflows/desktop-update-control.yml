@@ -372,6 +372,20 @@ jobs:
             jq -e '.candidate == null' /tmp/pre-state.json >/dev/null
           elif [[ "$ACTION" == "publish" || "$ACTION" == "complete" ]]; then
             jq -e --arg ga "$GA" '.candidate.version == $ga' /tmp/pre-state.json >/dev/null
+          elif [[ "$ACTION" == "preview_publish" ]]; then
+            # Check known rejections before reserving immutable private keys.
+            # The authority still decides against the current revision.
+            jq -e --argjson operation "$PREVIEW_OPERATION" '
+              def parts: sub("-rc"; ".") | split(".") | map(tonumber);
+              select(.mode != "uninitialized" and .mode != "held" and .mode != "stopped") |
+              ($operation.version | parts) as $rc |
+              ((if .mode == "published" then .candidate.version else .stable.version end) | parts) as $served |
+              all($rc[]; . <= 9007199254740991) and $rc[:3] > $served and
+                (.preview == null or $rc >= (.preview.version | parts))
+            ' /tmp/pre-state.json >/dev/null || {
+              echo "::error::Preview publication is not eligible in the observed authority state."
+              exit 1
+            }
           fi
 
       - name: Prepare the private preview in this publish job

@@ -549,6 +549,37 @@ class GAPromotionContractTest(unittest.TestCase):
                     self.assertEqual(result.returncode == 0, admitted, result.stderr)
                     self.assertEqual(marker.exists(), admitted)
 
+    def test_preview_preflight_refuses_ineligible_state_before_private_uploads(self):
+        section = job_section(workflow_text("desktop-update-control.yml"), "operate")
+        shell = step_script(section, "Read and validate exact pre-state")
+        stable = {"version": "1.0.0"}
+        tests = (
+            ("stable", None, None, 42, True),
+            ("stable", None, {"version": "1.1.0-rc9"}, 42, True),
+            ("stable", None, {"version": "1.1.0-rc11"}, 42, False),
+            ("stable", None, None, 41, False),
+            ("held", None, None, 42, False),
+            ("stopped", None, None, 42, False),
+            ("published", {"version": "1.1.0"}, None, 42, False),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            node = root / "node"
+            node.write_text('#!/bin/sh\nprintf "%s" "$TEST_PRE_STATE" > "$TEST_PRE_STATE_FILE"\n')
+            node.chmod(0o755)
+            pre_state = root / "pre-state.json"
+            for mode, candidate, preview, revision, allowed in tests:
+                with self.subTest(mode=mode, candidate=candidate, preview=preview, revision=revision):
+                    state = {"mode": mode, "stable": stable, "candidate": candidate,
+                             "preview": preview, "revision": revision}
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                               ACTION="preview_publish", EXPECTED_MODE=mode, EXPECTED_REVISION="42",
+                               EXPECTED_STABLE_VERSION=stable["version"], TEST_PRE_STATE=json.dumps(state),
+                               TEST_PRE_STATE_FILE=str(pre_state), PREVIEW_OPERATION='{"version":"1.1.0-rc10"}')
+                    result = subprocess.run(["bash", "-c", shell.replace("/tmp/pre-state.json", str(pre_state))],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, allowed, result.stderr)
+
     def test_public_ga_recovery_is_rejected_outside_prepare(self):
         section = job_section(workflow_text('desktop-update-control.yml'), 'operate')
         shell = step_script(section, 'Validate the explicit operation boundary')
