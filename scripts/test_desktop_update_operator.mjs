@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildDesktopUpdateManifest } from './build-desktop-update-manifest.mjs';
 import { handleOperatorRequest } from './desktop-update-operator-worker.mjs';
 
@@ -33,6 +38,38 @@ test('uses the selected named operator without returning its credential', async 
   const text = await response.text();
   assert.doesNotMatch(text, new RegExp(token));
   assert.deepEqual(JSON.parse(text), { revision: 14, mode: 'stopped' });
+});
+
+test('the operator CLI keeps full preview state in its local output file only', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-operator-test-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const output = join(dir, 'state.json');
+  const state = {
+    mode: 'stable', revision: 42, stable: { version: '1.1.0' },
+    preview: { version: '1.2.0-rc2', artifacts: { mac: { key: 'private-dmg' } } },
+    preview_credential_expires_at: '2026-12-20T13:00:00Z',
+  };
+  const setup = 'globalThis.fetch = async () => new Response(process.env.TEST_OPERATOR_STATE, {status: Number(process.env.TEST_OPERATOR_HTTP)})';
+  const invoke = (body, status) => spawnSync(process.execPath, [
+    '--import', 'data:text/javascript,' + encodeURIComponent(setup),
+    fileURLToPath(new URL('./invoke-desktop-update-operator.mjs', import.meta.url)), '--output', output,
+  ], { encoding: 'utf8', env: {
+    ...process.env, TEST_OPERATOR_STATE: JSON.stringify(body), TEST_OPERATOR_HTTP: String(status),
+    DESKTOP_UPDATE_OPERATOR_URL: 'https://operator.invalid/invoke', DESKTOP_UPDATE_INVOCATION_NONCE: 'test-nonce',
+  } });
+  const success = invoke(state, 200);
+  assert.equal(success.status, 0, success.stderr);
+  assert.deepEqual(JSON.parse(success.stdout), {
+    ok: true, http_status: 200, revision: 42, mode: 'stable', stable_version: '1.1.0',
+  });
+  assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), state);
+  for (const error_code of ['desktop_update_revision_conflict', 'desktop_update_artifact_unready', 'private-error']) {
+    const failure = invoke({ error_code, ...state }, 409);
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.deepEqual(JSON.parse(failure.stdout), {
+      ok: false, http_status: 409, ...(error_code === 'private-error' ? {} : { error_code }),
+    });
+  }
 });
 
 test('uses manual redirects supported by the deployed runtime and rejects redirects', async () => {
@@ -130,4 +167,24 @@ test('rejects a Release-to-R2 size mismatch', async () => {
     release: release('0.10.101'),
     headObject: async () => ({ ContentLength: 122, ETag: 'etag' }),
   }), /R2 size differs/);
+});
+
+test('a promoted candidate can be rebuilt from its approved receipt without reading the draft RC', async () => {
+  const version = '0.10.101';
+  const rc = '0.10.101-rc2';
+  const args = {
+    version, sourceSha: 'c'.repeat(40), releaseNotes: '',
+    pubDate: '2026-10-12T18:00:00Z', release: release(version),
+    headObject: async () => ({ ContentLength: 123, ETag: '"etag"' }),
+    promotedFrom: rc,
+  };
+  const originalRelease = { ...release(rc), tagName: 'v' + rc, isPrerelease: true };
+  const approved = await buildDesktopUpdateManifest({ ...args, originalRelease });
+  assert.equal(approved.promoted_from, rc);
+  assert.deepEqual(await buildDesktopUpdateManifest({ ...args, approvedManifest: approved }), approved);
+  const different = structuredClone(approved);
+  different.artifacts.mac.sha256 = 'd'.repeat(64);
+  await assert.rejects(buildDesktopUpdateManifest({ ...args, approvedManifest: different }), /Approved GA artifact identity differs/);
+  originalRelease.assets[0].digest = 'sha256:' + 'd'.repeat(64);
+  await assert.rejects(buildDesktopUpdateManifest({ ...args, originalRelease }), /Original RC artifact identity differs/);
 });

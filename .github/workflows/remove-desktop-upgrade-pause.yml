@@ -152,11 +152,16 @@ jobs:
           source_sha="$(jq -r '.source_sha // empty' /tmp/authority-receipt/candidate-manifest.json)"
           release_notes="$(jq -r '.release_notes // empty' /tmp/authority-receipt/candidate-manifest.json)"
           pub_date="$(jq -r '.pub_date // empty' /tmp/authority-receipt/candidate-manifest.json)"
+          promoted_from="$(jq -r '.promoted_from // empty' /tmp/authority-receipt/candidate-manifest.json)"
+          promotion=()
+          if [[ -n "$promoted_from" ]]; then promotion+=(--promoted-from "$promoted_from"); fi
           node scripts/build-desktop-update-manifest.mjs \
             --version "$GA" \
             --source-sha "$source_sha" \
             --release-notes "$release_notes" \
             --pub-date "$pub_date" \
+            --approved-manifest /tmp/authority-receipt/candidate-manifest.json \
+            "${promotion[@]}" \
             --release-json /tmp/ga-release.json \
             --output /tmp/desktop-update-manifest.json
           jq -S . /tmp/authority-receipt/candidate-manifest.json > /tmp/receipt-manifest.sorted.json

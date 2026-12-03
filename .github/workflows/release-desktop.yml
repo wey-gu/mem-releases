@@ -304,6 +304,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      rc_version: ${{ steps.resolve.outputs.rc_version }}
       source_ref: ${{ steps.resolve.outputs.source_ref }}
       is_dry_run: ${{ steps.resolve.outputs.is_dry_run }}
       run_publish: ${{ steps.resolve.outputs.run_publish }}
@@ -417,7 +418,16 @@ jobs:
           # Normalize VULKAN to a strict true/false ("" from a non-dispatch
           # trigger becomes false). NEVER touches publish/updater.
           if [[ "$VULKAN" == "true" ]]; then VULKAN="true"; else VULKAN="false"; fi
+          RC_VERSION=""
+          if [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc[1-9][0-9]*$ ]]; then
+            if [[ "$SOURCE_REF" != "v$VERSION" ]]; then
+              echo "::error::RC version must be derived from its matching source tag."
+              exit 1
+            fi
+            RC_VERSION="$VERSION"
+          fi
           echo "version=$VERSION"        >> "$GITHUB_OUTPUT"
+          echo "rc_version=$RC_VERSION" >> "$GITHUB_OUTPUT"
           echo "source_ref=$SOURCE_REF"  >> "$GITHUB_OUTPUT"
           echo "is_dry_run=$DRY"         >> "$GITHUB_OUTPUT"
           echo "run_publish=$PUBLISH"    >> "$GITHUB_OUTPUT"
@@ -501,6 +511,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -967,6 +978,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -1225,6 +1237,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       # Deterministic MSVC links (nowledge-co/mem#7108, W8). sccache cannot
       # cache proc-macro crates (rustc links them), so every build relinks
@@ -1634,6 +1647,7 @@ jobs:
     timeout-minutes: 180
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
     steps:
       - name: Checkout private source (nowledge-co/mem)
@@ -1954,6 +1968,7 @@ jobs:
     timeout-minutes: 300
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       IS_DRY_RUN: ${{ needs.meta.outputs.is_dry_run }}
       # Deterministic MSVC links: see build-windows.
@@ -2177,6 +2192,7 @@ jobs:
     timeout-minutes: 180
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      NMEM_DESKTOP_RC_VERSION: ${{ needs.meta.outputs.rc_version }}
       SOURCE_REF: ${{ needs.meta.outputs.source_ref }}
       IS_DRY_RUN: ${{ needs.meta.outputs.is_dry_run }}
     steps:

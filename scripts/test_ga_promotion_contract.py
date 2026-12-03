@@ -417,7 +417,7 @@ class GAPromotionContractTest(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/desktop-update-control.yml').read_text()
         worker = (ROOT / 'scripts/desktop-update-operator-worker.mjs').read_text()
         config = (ROOT / 'wrangler.desktop-update-operator.jsonc').read_text()
-        self.assertIn('environment: release-publish', workflow)
+        self.assertIn("startsWith(inputs.action, 'preview_') && 'desktop-preview-publish' || 'release-publish'", workflow)
         self.assertIn('expected_revision', workflow)
         self.assertIn('operation_id', workflow)
         self.assertIn('Delete short-lived operator Worker', workflow)
@@ -430,8 +430,10 @@ class GAPromotionContractTest(unittest.TestCase):
     def test_desktop_update_control_completes_only_a_verified_published_candidate(self):
         workflow = (ROOT / '.github/workflows/desktop-update-control.yml').read_text()
         worker = (ROOT / 'scripts/desktop-update-operator-worker.mjs').read_text()
-        self.assertIn('options: [status, stop, recover, complete, prepare, publish]', workflow)
-        self.assertIn("['stop', 'recover', 'complete', 'prepare', 'publish']", worker)
+        self.assertIn('options: [status, stop, recover, complete, prepare, publish,', workflow)
+        self.assertIn('preview_grant, preview_revoke, preview_publish, preview_withdraw]', workflow)
+        self.assertIn("['stop', 'recover', 'complete', 'prepare', 'publish',", worker)
+        self.assertIn("'preview_grant', 'preview_revoke', 'preview_publish', 'preview_withdraw']", worker)
         self.assertIn('stop) next_mode="stopped"', workflow)
         self.assertIn('complete requires an observed published mode', workflow)
         self.assertIn("jq '.candidate' /tmp/pre-state.json", workflow)
@@ -443,6 +445,68 @@ class GAPromotionContractTest(unittest.TestCase):
             "'.stable.version == $ga and .candidate == null and .previous.version == $previous'",
             workflow,
         )
+
+    def test_preview_resolves_the_original_artifacts_from_a_successful_acceptance(self):
+        workflow = workflow_text("desktop-update-control.yml")
+        self.assertNotIn("stage-desktop-preview:", workflow_text("desktop-version-e2e.yml"))
+        self.assertNotIn("desktop-preview-manifest --dir", workflow)
+        self.assertIn("'.preview == $expected[0]'", workflow)
+        self.assertLess(workflow.index("name: Read and validate exact pre-state"),
+                        workflow.index("name: Prepare the private preview in this publish job"))
+        self.assertLess(workflow.index("name: Prepare the private preview in this publish job"),
+                        workflow.index("name: Apply one audited authority transition"))
+        self.assertIn("if: inputs.action != 'status' && !startsWith(inputs.action, 'preview_')",
+                      workflow.split("name: Upload the authority receipt", 1)[1])
+        shell = step_script(job_section(workflow, "operate"), "Resolve the accepted Desktop preview build")
+        repo = "wey-gu/mem-releases"
+        operation = {"verification_run_id": "123", "version": "1.1.0-rc2", "source_sha": "a" * 40}
+        identity = {
+            "source_sha": operation["source_sha"], "rc_version": operation["version"],
+            "release_tag": "v" + operation["version"],
+            "run": {"id": 456, "run_attempt": 2, "head_sha": "b" * 40, "status": "completed",
+                    "conclusion": "success", "repository": {"full_name": repo},
+                    "path": ".github/workflows/release-desktop.yml", "created_at": "2026-12-03T12:00:00Z"},
+            "artifacts": [{"name": name, "id": art, "expired": False}
+                          for name, art in (("macos-arm64", 789), ("macos-x86_64", 790))],
+        }
+        run = {"id": 123, "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+               "head_branch": "main", "path": ".github/workflows/desktop-version-e2e.yml",
+               "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 3}
+        accepted = {"name": "accepted", "status": "completed", "conclusion": "success",
+                    "run_id": 123, "run_attempt": 3}
+        for case, run_changes, job_changes in (
+            ("qualified", {}, {}), ("fork", {"head_repository": {"full_name": "other/repo"}}, {}),
+            ("skipped acceptance", {}, {"conclusion": "skipped"}), ("stale attempt", {}, {"run_attempt": 2}),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                gh = root / "gh"
+                gh.write_text(textwrap.dedent("""\
+                    #!/bin/sh
+                    case "$*" in
+                      *"/attempts/3/jobs?"*) printf '%s' "$TEST_JOB" ;;
+                      api*) printf '%s' "$TEST_RUN" ;;
+                      *"--name desktop-build-identity"*) printf '%s' "$TEST_BUILD" > "$TEST_IDENTITY" ;;
+                      *"--name version-e2e-mac"*) exit 0 ;;
+                      *) exit 2 ;;
+                    esac
+                    """))
+                gh.chmod(0o755)
+                evidence = root / "evidence"
+                output = root / "output"
+                env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], REPO=repo,
+                           PREVIEW_OPERATION=json.dumps(operation), TEST_RUN=json.dumps({**run, **run_changes}),
+                           TEST_JOB=json.dumps({"jobs": [{**accepted, **job_changes}]}),
+                           TEST_BUILD=json.dumps(identity), GITHUB_OUTPUT=str(output),
+                           TEST_IDENTITY=str(evidence / "desktop-build-identity.json"))
+                result = subprocess.run(["bash", "-c", shell.replace("/tmp/preview", str(evidence))],
+                                        env=env, capture_output=True, text=True)
+                if case == "qualified":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().splitlines(), ["build_run_id=456", "artifact_ids=789,790"])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
 
     def test_prepare_release_visibility_requires_explicit_public_recovery(self):
         section = job_section(workflow_text('desktop-update-control.yml'), 'operate')
@@ -484,6 +548,37 @@ class GAPromotionContractTest(unittest.TestCase):
                                             env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, admitted, result.stderr)
                     self.assertEqual(marker.exists(), admitted)
+
+    def test_preview_preflight_refuses_ineligible_state_before_private_uploads(self):
+        section = job_section(workflow_text("desktop-update-control.yml"), "operate")
+        shell = step_script(section, "Read and validate exact pre-state")
+        stable = {"version": "1.0.0"}
+        tests = (
+            ("stable", None, None, 42, True),
+            ("stable", None, {"version": "1.1.0-rc9"}, 42, True),
+            ("stable", None, {"version": "1.1.0-rc11"}, 42, False),
+            ("stable", None, None, 41, False),
+            ("held", None, None, 42, False),
+            ("stopped", None, None, 42, False),
+            ("published", {"version": "1.1.0"}, None, 42, False),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            node = root / "node"
+            node.write_text('#!/bin/sh\nprintf "%s" "$TEST_PRE_STATE" > "$TEST_PRE_STATE_FILE"\n')
+            node.chmod(0o755)
+            pre_state = root / "pre-state.json"
+            for mode, candidate, preview, revision, allowed in tests:
+                with self.subTest(mode=mode, candidate=candidate, preview=preview, revision=revision):
+                    state = {"mode": mode, "stable": stable, "candidate": candidate,
+                             "preview": preview, "revision": revision}
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                               ACTION="preview_publish", EXPECTED_MODE=mode, EXPECTED_REVISION="42",
+                               EXPECTED_STABLE_VERSION=stable["version"], TEST_PRE_STATE=json.dumps(state),
+                               TEST_PRE_STATE_FILE=str(pre_state), PREVIEW_OPERATION='{"version":"1.1.0-rc10"}')
+                    result = subprocess.run(["bash", "-c", shell.replace("/tmp/pre-state.json", str(pre_state))],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, allowed, result.stderr)
 
     def test_public_ga_recovery_is_rejected_outside_prepare(self):
         section = job_section(workflow_text('desktop-update-control.yml'), 'operate')
@@ -699,6 +794,44 @@ class GAPromotionContractTest(unittest.TestCase):
                     gate = gate.split("\n  promote-docker:\n" if name.startswith("promote") else "\n  build-macos-arm64:\n", 1)[0]
                     self.assertIn('node scripts/assert-fresh-r2-version.mjs', gate)
                     self.assertIn('gh release list -R', gate)
+
+    def test_both_desktop_ga_producers_record_the_exact_source_rc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            gh = root / "gh"
+            gh.write_text(textwrap.dedent("""\
+                #!/bin/sh
+                [ "$1 $2" = "release create" ] || exit 1
+                while [ "$#" -gt 0 ]; do
+                  if [ "$1" = "--notes" ]; then
+                    printf '%s' "$2"
+                    exit
+                  fi
+                  shift
+                done
+                exit 2
+                """))
+            gh.chmod(0o755)
+            node = root / "node"
+            node.write_text("#!/bin/sh\nexit 0\n")
+            node.chmod(0o755)
+            for workflow, job in (
+                ("promote-rc-to-ga.yml", "promote-desktop"),
+                ("finish-ga-release.yml", "finish"),
+            ):
+                draft = step_script(job_section(workflow_text(workflow), job),
+                                    "Create draft GA GitHub release")
+                draft = re.sub(r"\$\{\{[^}]+\}\}", "fixture", draft)
+                for rc in ("1.2.3-rc1", "1.2.3-rc2"):
+                    with self.subTest(workflow=workflow, rc=rc):
+                        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                                   GA="1.2.3", RC=rc)
+                        result = subprocess.run(["bash", "-c", draft], env=env,
+                                                capture_output=True, text=True, check=True)
+                        self.assertEqual(
+                            re.findall(r"<!-- nmem-desktop-promoted-from:v([^ ]+) -->", result.stdout),
+                            [rc],
+                        )
 
     def test_deferred_rpm_checks_source_and_ga_assets_before_r2(self):
         workflow = (ROOT / ".github" / "workflows" /
@@ -1248,6 +1381,35 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, "source_ref must never redirect a release build")
         self.assertIn("only accepted with tag=nightly", result.stdout + result.stderr)
         self.assertEqual(values, {})
+
+    def test_desktop_builds_stamp_the_rc_version_from_the_exact_source_tag(self):
+        for release in ("0.10.102-rc1", "0.10.102-rc2", "0.10.102-rc10"):
+            result, values, _, _ = self.resolve(
+                "repository_dispatch", PAYLOAD_REF=f"v{release}", PAYLOAD_VERSION=release,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["rc_version"], release)
+        result, values, _, _ = self.resolve(
+            "repository_dispatch", PAYLOAD_REF="v0.10.102-rc1", PAYLOAD_VERSION="0.10.102-rc2",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(values, {})
+        for release in ("0.10.102", "0.10.102-beta1", "0.10.102-ci1"):
+            result, values, _, _ = self.resolve("push", PUSH_REF=f"v{release}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(values["rc_version"], "")
+        for job, step in (
+            ("build-macos-arm64", "Build (arm64, rust backend, signed, notarized)"),
+            ("build-macos-x86_64", "Build (x86_64, rust backend, signed, notarized)"),
+            ("build-windows", "Build Tauri (NSIS)"),
+            ("build-windows-vulkan", "Build Tauri (NSIS)"),
+            ("build-linux-deb-appimage", "Build .deb + .AppImage (Tauri native)"),
+            ("build-linux-vulkan", "Build .deb + .AppImage (Tauri native)"),
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(self.jobs[job]["env"]["NMEM_DESKTOP_RC_VERSION"],
+                                 "${{ needs.meta.outputs.rc_version }}")
+                self.assertNotIn("NMEM_DESKTOP_RC_VERSION", self.step(job, name=step).get("env", {}))
 
     def test_nightly_pins_one_commit_and_never_publishes(self):
         for event, env, ref in (

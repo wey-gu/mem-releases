@@ -23,8 +23,39 @@ server's `--version`, then starts the original App normally and waits for its
 owned backend and normal CLI installation. App/server/installed `nmem` versions
 must equal the numeric source version; the App's updater platform must match
 the packaging path. The server's build marker and live `/health/details` SHA
-must equal `RELEASE_SHA`. The RC suffix belongs to the distribution tag, not the
-Rust runtime version. `browse-now` retains its independent component version.
+must equal `RELEASE_SHA`. If the verified release source declares RC stamp
+support, the original App must also report the candidate's full tag version
+through `--build-release-version`. This value is bound in every platform
+receipt. Historical source without the stamp retains the numeric version
+check. `browse-now` retains its independent component version.
+
+### Publish an accepted Desktop RC for internal testing
+
+Use the audited `desktop-update-control` action `preview_publish` on main.
+Before provisioning its credentials, configure and verify the dedicated
+`desktop-preview-publish` GitHub environment with a main-only branch policy
+and the required production reviewers. Pass `verification_run_id` as a JSON
+string, the full RC `version`, and `source_sha` in `preview_operation`.
+Use the exact observed authority revision for the mutation.
+
+After the environment approves the job, it requires a successful
+`desktop-version-e2e` acceptance on main. It downloads both original Mac
+artifacts by ID and checks their build attempt, workflow SHA and package
+digests against their installed-version receipts. In that same job it copies
+the installers to the private R2 bucket, reads back their sizes and hashes,
+and submits the locally generated manifest. The upload refuses to replace
+existing objects with different bytes. The job compares the complete manifest
+with authority readback. Full preview status and operator receipts stay out
+of public job logs and artifacts. The authority keeps the operation audit.
+
+Use `preview_withdraw` to retire
+the offer or `preview_revoke` to revoke the active enrollment. Both GA promotion
+workflows record the exact source RC in the draft release. The prepare action
+uses that record to verify the source commit and both macOS installers, including
+when the RC was never offered on the internal channel. For an older draft
+without the record, provide the verified source RC as `promoted_from` in the
+prepare action's preview JSON. If the RC was registered, the authority also
+checks its private release record.
 Detailed backend status, database connection and services must all be ready.
 CLI discovery observes a fresh login/Windows registry PATH; the verifier never
 adds a missing wrapper directory to make installation appear successful.

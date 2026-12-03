@@ -45,11 +45,21 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.identity.outputs.version }}
+      rc_version: ${{ steps.identity.outputs.rc_version }}
       producer_sha: ${{ steps.identity.outputs.producer_sha }}
       attempt: ${{ steps.identity.outputs.attempt }}
       artifacts: ${{ steps.identity.outputs.artifacts }}
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the exact Mem release tag
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          ref: refs/tags/${{ inputs.release_tag }}
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          path: candidate-source
+          sparse-checkout: .github
+          persist-credentials: false
       - id: identity
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,6 +72,7 @@ jobs:
           import json, os, re, subprocess, sys
           sys.path.insert(0, 'scripts')
           from desktop_version_receipts import validate_build_identity
+          from verify_packaged_desktop import source_rc_version, verify_source_checkout
           env = os.environ
           assert re.fullmatch(r'[1-9][0-9]*', env['BUILD_RUN_ID'])
           match = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)-rc[1-9][0-9]*', env['RELEASE_TAG'])
@@ -77,6 +88,8 @@ jobs:
           validate_build_identity(run, env['RELEASE_TAG'])
           source = api(f'repos/nowledge-co/mem/commits/{env["RELEASE_TAG"]}', env['MEM_READ_TOKEN'])
           assert source['sha'] == env['SOURCE_SHA']
+          verify_source_checkout('candidate-source', env['RELEASE_TAG'], env['SOURCE_SHA'])
+          rc_version = source_rc_version('candidate-source', env['SOURCE_SHA'], match.group(1), env['RELEASE_TAG'])
           pin = api(f'repos/nowledge-co/mem/contents/mem-releases?ref={env["SOURCE_SHA"]}', env['MEM_READ_TOKEN'])
           assert pin['sha'] == run['head_sha']
           result = api(f'repos/{repo}/actions/runs/{env["BUILD_RUN_ID"]}/artifacts?per_page=100')
@@ -89,10 +102,10 @@ jobs:
           identity = {'source_sha': env['SOURCE_SHA'], 'release_tag': env['RELEASE_TAG'],
                       'build_run_id': env['BUILD_RUN_ID'], 'producer_sha': run['head_sha'],
                       'attempt': str(run['run_attempt']), 'artifacts': selected, 'artifact_metadata': result,
-                      'verifier_sha': env['GITHUB_SHA']}
+                      'verifier_sha': env['GITHUB_SHA'], 'rc_version': rc_version}
           open('recovery-build-identity.json', 'w').write(json.dumps(identity, indent=2) + '\n')
           with open(env['GITHUB_OUTPUT'], 'a') as out:
-              for key, value in {'version': match.group(1), 'producer_sha': run['head_sha'],
+              for key, value in {'version': match.group(1), 'rc_version': rc_version, 'producer_sha': run['head_sha'],
                                  'attempt': str(run['run_attempt']), 'artifacts': json.dumps(selected)}.items():
                   out.write(f'{key}={value}\n')
           PY
@@ -134,6 +147,7 @@ jobs:
         env:
           VERIFY_PLATFORM: ${{ matrix.platform }}
           VERIFY_VERSION: ${{ needs.identity.outputs.version }}
+          VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
           PACKAGE_EXTENSION: ${{ matrix.extension }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}

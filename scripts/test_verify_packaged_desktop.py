@@ -257,6 +257,7 @@ class PackagedVersionContract(unittest.TestCase):
             with self.subTest(candidates=candidates), self.assertRaises(RuntimeError):
                 unique(candidates, "payload")
 
+    @patch.dict(os.environ, {"VERIFY_RC_VERSION": "0.10.104-rc2"})
     def test_receipts_require_same_candidate_and_six_distinct_paths(self):
         sha = "a" * 40
         identity = {"release_tag": "v0.10.104-rc2", "build_workflow_sha": "c" * 40, "build_attempt": "1",
@@ -276,6 +277,7 @@ class PackagedVersionContract(unittest.TestCase):
             originals = {}
             for platform in PLATFORMS:
                 receipt = dict(template, platform=platform, app_output=f"Nowledge Mem 0.10.104 ({platform})",
+                               build_release_output=f"Nowledge Mem 0.10.104-rc2 ({platform})",
                                artifact_id=identity["artifacts"][PLATFORM_ARTIFACTS[platform]])
                 if platform == 'win':
                     receipt['app_command'] = [r'C:\fixture\Nowledge Mem\nowledge-mem.exe']
@@ -300,6 +302,9 @@ class PackagedVersionContract(unittest.TestCase):
                                ("build_workflow_sha", "d" * 40), ("build_attempt", "2"),
                                ("server_output", ""), ("server_output", "nmem-server 0.10.103"),
                                ("platform", "win"), ("app_output", "Nowledge Mem 0 (mac)"),
+                               ("build_release_output", None),
+                               ("build_release_output", f"Nowledge Mem 0.10.104 ({originals[first]['platform']})"),
+                               ("build_release_output", f"Nowledge Mem 0.10.104-rc1 ({originals[first]['platform']})"),
                                ("cli_output", "nmem 0.10.103"),
                                ("health_details", {"version": "0.10.104", "build_sha": "unknown"})):
                 mutant = copy.deepcopy(originals[first])
