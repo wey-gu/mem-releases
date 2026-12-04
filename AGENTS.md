@@ -1,3 +1,21 @@
+# Release workflow entrypoints
+
+Read this file and [RELEASE_SOP.md](RELEASE_SOP.md) before preparing or executing
+an App release. The SOP owns the detailed procedure; the skills route agent
+work through it without replacing its gates.
+
+- For preparing, cutting, resuming or promoting an RC/GA, use
+  [cut-release](.agents/skills/cut-release/SKILL.md).
+- For release notes, the public Changelog, GA release copy or announcement
+  drafts, use [write-release-notes](.agents/skills/write-release-notes/SKILL.md)
+  and [the writing standard](docs/RELEASE_NOTES_GUIDE.md).
+- For a new reviewed helper plan, use the
+  [resumable release driver](docs/release-driver.md). Continue existing or
+  uncertain operations through their original receipts and recovery path.
+
+A request to inspect or edit these instructions does not authorize tags,
+release workflow dispatch, package publication or announcements.
+
 # Release ordering
 
 Publish the Changelog website before publishing any release packages. Do not
