@@ -124,10 +124,13 @@ candidates keep their original source and patch-equivalence proof.
 
 ## 3. Prepare website notes independently
 
-Write and review notes in `nowledge-co/nowledge-labs-website` from the frozen
-range and product fragments. Store the engineering worksheet in
-`release-records/<version>/`; do not compact CHANGELOG.md or advance the Mem
-website gitlink as release bookkeeping.
+Follow the [release notes and changelog standard](docs/RELEASE_NOTES_GUIDE.md)
+for scope filtering, breaking-change placement, templates, documentation links,
+and four-language review. Write and review notes in
+`nowledge-co/nowledge-labs-website` from the frozen range and product
+fragments. Store the engineering worksheet in `release-records/<version>/`; do
+not compact CHANGELOG.md or advance the Mem website gitlink as release
+bookkeeping.
 
 Mem's canonical OpenAPI is
 `nmem-rs/crates/nmem-server/src/assets/openapi.json`. API changes update it in
