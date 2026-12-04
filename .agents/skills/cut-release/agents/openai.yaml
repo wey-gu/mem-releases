@@ -1,0 +1,3 @@
+interface:
+  display_name: "Cut Nowledge Mem Release"
+  short_description: "Prepare, promote, and verify fixed-SHA App releases"
