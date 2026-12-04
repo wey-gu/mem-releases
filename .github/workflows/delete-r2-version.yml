@@ -1,0 +1,112 @@
+# Guarded operator cleanup for a version whose direct GA publish stopped after
+# R2 upload but before the Release was published. Normal promotion refuses
+# occupied app/<version>/ keys; the SOP leaves cleanup to the release operator.
+# This workflow never deletes a version that has a published Release, and it
+# requires the auto-updater discovery to fall back before reporting success.
+name: delete-r2-version
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Clean GA version to clean up (e.g. 0.10.129)"
+        required: true
+        type: string
+      confirmation:
+        description: "Type exactly: delete app/<version>"
+        required: true
+        type: string
+      expected_previous_version:
+        description: "Version the updater must serve after cleanup (e.g. 0.10.128)"
+        required: true
+        type: string
+
+concurrency:
+  group: delete-r2-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  delete:
+    runs-on: ubuntu-22.04
+    environment: release-publish
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+      VERSION: ${{ inputs.version }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      PREVIOUS: ${{ inputs.expected_previous_version }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Refuse an incomplete or published boundary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Version must be clean semver."
+            exit 1
+          }
+          [[ "$PREVIOUS" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::expected_previous_version must be clean semver."
+            exit 1
+          }
+          [[ "$VERSION" != "$PREVIOUS" ]] || {
+            echo "::error::Version and expected_previous_version must differ."
+            exit 1
+          }
+          [[ "$CONFIRMATION" == "delete app/${VERSION}" ]] || {
+            echo "::error::Confirmation must be exactly: delete app/${VERSION}"
+            exit 1
+          }
+          if gh api "repos/${REPO}/releases/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::v${VERSION} has a published Release; refusing to delete shipped R2 objects."
+            exit 1
+          fi
+
+      - name: Install release-owned R2 dependency
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Delete the version's R2 objects
+        run: node scripts/delete-r2-version.mjs "$VERSION" "$CONFIRMATION"
+
+      - name: Confirm updater discovery fell back
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            ok=1
+            for platform in mac mac_intel win linux-appimage linux-deb linux-rpm; do
+              observed="$(curl -fsS --max-time 30 \
+                -H "User-Agent: Nowledge-Mem/${PREVIOUS} (Tauri)" \
+                "https://backbone-mem.nowledge.co/latest?platform=${platform}" \
+                | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))')"
+              echo "$platform -> $observed"
+              [[ "$observed" == "$PREVIOUS" ]] || ok=0
+            done
+            if [[ "$ok" == "1" ]]; then
+              echo "Updater discovery fell back to ${PREVIOUS}."
+              exit 0
+            fi
+            [[ "$attempt" == "10" ]] || sleep 15
+          done
+          echo "::error::Updater discovery did not fall back to ${PREVIOUS}."
+          exit 1
+
+      - name: Summary
+        run: |
+          {
+            echo "### Removed incomplete R2 version ${VERSION}"
+            echo "- Deleted: app/${VERSION}/ core six objects"
+            echo "- Updater discovery now serves: ${PREVIOUS}"
+            echo "- Rebuild and promote a validated RC before this version ships."
+          } >> "$GITHUB_STEP_SUMMARY"
