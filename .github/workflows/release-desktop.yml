@@ -1702,7 +1702,7 @@ jobs:
             patchelf zstd build-essential curl wget file \
             libfuse2 \
             cmake clang libclang-dev pkg-config protobuf-compiler \
-            gcc-12 g++-12 rpm cpio
+            gcc-12 g++-12 lld rpm cpio
           # ladybug's bundled simsimd uses AVX512-FP16 (__m512h); ubuntu-22.04's
           # default gcc-11 lacks the intrinsic type (docker's gcc-12 compiles it
           # fine, and the Fedora rpm job's gcc-14 too). Make gcc-12 the default
@@ -1711,6 +1711,9 @@ jobs:
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
           sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 100
           sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 100
+          # Use lld for Linux Rust release linking instead of single-threaded GNU ld.
+          ld.lld --version | head -1
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           # cmake/clang/libclang/pkg-config: native Rust backend toolchain
           # (llama.cpp / ladybug / bindgen). build-essential is already above.
           # rpm/cpio: rpm2cpio + cpio let verify-linux-package.sh inspect the
@@ -2224,7 +2227,7 @@ jobs:
             patchelf zstd build-essential curl wget file \
             libfuse2 \
             cmake clang libclang-dev pkg-config protobuf-compiler \
-            gcc-12 g++-12 \
+            gcc-12 g++-12 lld \
             libvulkan-dev glslang-tools glslc libvulkan1
           # libvulkan-dev + glslc + glslang-tools: GGML Vulkan build-time deps.
           #   - libvulkan-dev: the vulkan loader dev lib the backend links against.
@@ -2243,6 +2246,9 @@ jobs:
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
           sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 100
           sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 100
+          # Use lld for Linux Rust release linking instead of single-threaded GNU ld.
+          ld.lld --version | head -1
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
       - name: Verify shader compiler on PATH
         run: |
