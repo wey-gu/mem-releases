@@ -1,325 +1,53 @@
-name: desktop-version-e2e
+name: Publish existing Desktop RC1 only
 
-on:
-  workflow_dispatch:
-    inputs:
-      build_run_id:
-        description: Completed release-desktop run containing the exact RC or GA packages
-        required: true
-        type: string
-      release_tag:
-        description: Source release tag, including v (for example v0.10.108 or v0.10.104-rc1)
-        required: true
-        type: string
-      build_tools_tag:
-        description: Optional immutable release-tools/<same-RC>-rN tag for a reviewed tools-only repair
-        required: false
-        type: string
-        default: ""
-      source_sha:
-        description: Exact 40-hex Mem RELEASE_SHA
-        required: true
-        type: string
-  pull_request:
-    paths:
-      - .github/workflows/desktop-version-e2e.yml
-      - scripts/desktop_version_receipts.py
-      - scripts/verify_packaged_desktop.py
-      - scripts/test_verify_packaged_desktop.py
-      - scripts/install_desktop_version_runtime.py
-      - scripts/test_install_desktop_version_runtime.py
-      - scripts/desktop_version_receipts.py
+on: workflow_dispatch
 
 permissions:
-  contents: read
   actions: read
+  contents: write
 
 jobs:
-  contract:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - run: |
-          python -m unittest discover -s scripts -p test_verify_packaged_desktop.py -v
-          python -m unittest discover -s scripts -p test_install_desktop_version_runtime.py -v
-      - name: Diagnose Ubuntu runtime DNS
-        if: github.event_name == 'pull_request'
-        run: |
-          cat /etc/resolv.conf
-          resolvectl status || true
-          for hostname in archive.ubuntu.com security.ubuntu.com; do
-            echo "Runner user DNS: $hostname"
-            timeout 10 getent ahostsv4 "$hostname" || true
-            echo "Root DNS: $hostname"
-            sudo timeout 10 getent ahostsv4 "$hostname" || true
-            echo "APT sandbox DNS: $hostname"
-            sudo -u _apt timeout 10 getent ahostsv4 "$hostname" || true
-          done
-      - name: Verify signed Ubuntu runtime dependency installation
-        if: github.event_name == 'pull_request'
-        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 scripts/install_desktop_version_runtime.py --platform linux-appimage
-
-  windows-command-contract:
-    runs-on: windows-2022
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - working-directory: scripts
-        run: python -m unittest test_verify_packaged_desktop.WindowsCommandContract -v
-
-  identity:
-    if: github.event_name == 'workflow_dispatch'
+  publish:
+    if: >-
+      github.repository == 'wey-gu/mem-releases' &&
+      github.ref == 'refs/heads/codex/0.10.131-rc1-desktop-only' &&
+      github.actor == 'ThaddeusJiang'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
-    outputs:
-      version: ${{ steps.identity.outputs.version }}
-      rc_version: ${{ steps.identity.outputs.rc_version }}
-      build_workflow_sha: ${{ steps.identity.outputs.build_workflow_sha }}
-      build_attempt: ${{ steps.identity.outputs.build_attempt }}
-      artifacts: ${{ steps.identity.outputs.artifacts }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Fetch the exact Mem release tag
-        uses: actions/checkout@v4
-        with:
-          repository: nowledge-co/mem
-          ref: refs/tags/${{ inputs.release_tag }}
-          token: ${{ secrets.MEM_REPO_TOKEN }}
-          path: candidate-source
-          sparse-checkout: .github
-          persist-credentials: false
-      - id: identity
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          BUILD_TOOLS_TAG: ${{ inputs.build_tools_tag }}
-        run: |
-          python3 - <<'PY'
-          import json, os, re, subprocess, sys
-          sys.path.insert(0, 'scripts')
-          from desktop_version_receipts import validate_build_identity
-          from verify_packaged_desktop import source_rc_version, verify_source_checkout
-          env = os.environ
-          assert re.fullmatch(r'[1-9][0-9]*', env['BUILD_RUN_ID'])
-          match = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc[1-9][0-9]*)?', env['RELEASE_TAG'])
-          assert match and re.fullmatch(r'[0-9a-f]{40}', env['SOURCE_SHA'])
-          def api(path):
-              return json.loads(subprocess.check_output(['gh', 'api', path], text=True, timeout=30))
-          repo = env['GITHUB_REPOSITORY']
-          run = api(f'repos/{repo}/actions/runs/{env["BUILD_RUN_ID"]}')
-          assert run['repository']['full_name'] == repo
-          # Normal builds use the immutable release tag. A tools-only RC repair
-          # uses a separate candidate-bound immutable tag merged through main.
-          tools_tag = env['BUILD_TOOLS_TAG'] or None
-          tools_ref = tools_tag or env['RELEASE_TAG']
-          if tools_tag is not None:
-              pattern = re.escape(f"release-tools/{env['RELEASE_TAG'][1:]}-r") + r'[1-9][0-9]*'
-              assert re.fullmatch(pattern, tools_tag), 'Tools tag is not bound to this candidate'
-              api(f'repos/{repo}/git/ref/tags/{tools_tag}')  # A branch name is not a tools tag.
-          tools = api(f'repos/{repo}/commits/{tools_ref}')
-          if tools_tag is not None:
-              ancestry = api(f"repos/{repo}/compare/{tools['sha']}...main")
-              assert ancestry['merge_base_commit']['sha'] == tools['sha'], 'Tools repair is not merged main'
-          jobs = None
-          if run['conclusion'] != 'success':
-              inventory = api(f'repos/{repo}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
-              assert inventory['total_count'] == len(inventory['jobs']), 'Incomplete producer job inventory'
-              jobs = inventory['jobs']
-          validate_build_identity(run, env['RELEASE_TAG'], tools['sha'], jobs=jobs, tools_tag=tools_tag)
-          verify_source_checkout('candidate-source', env['RELEASE_TAG'], env['SOURCE_SHA'])
-          rc_version = source_rc_version('candidate-source', env['SOURCE_SHA'], match.group(1), env['RELEASE_TAG'])
-          artifacts = api(f'repos/{repo}/actions/runs/{env["BUILD_RUN_ID"]}/artifacts?per_page=100')['artifacts']
-          selected = {}
-          for name in ('macos-arm64', 'macos-x86_64', 'windows-x86_64', 'linux-deb-appimage', 'linux-rpm'):
-              matches = [a for a in artifacts if a['name'] == name and not a['expired']]
-              assert len(matches) == 1, name
-              selected[name] = str(matches[0]['id'])
-          identity = {'run': run, 'jobs': jobs, 'artifacts': artifacts,
-                      'source_sha': env['SOURCE_SHA'], 'release_tag': env['RELEASE_TAG'], 'tools_tag': tools_ref,
-                      'rc_version': rc_version}
-          open('desktop-build-identity.json', 'w').write(json.dumps(identity, indent=2) + '\n')
-          with open(env['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'version={match.group(1)}\n')
-              output.write(f'rc_version={rc_version}\n')
-              output.write(f'build_workflow_sha={run["head_sha"]}\n')
-              output.write(f'build_attempt={run["run_attempt"]}\n')
-              output.write(f'artifacts={json.dumps(selected)}\n')
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-build-identity
-          path: desktop-build-identity.json
-          if-no-files-found: error
-
-  native:
-    needs: [contract, windows-command-contract, identity]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: mac
-            runner: macos-15
-            artifact: macos-arm64
-            extension: dmg
-          - platform: mac_intel
-            runner: macos-15-intel
-            artifact: macos-x86_64
-            extension: dmg
-          - platform: win
-            runner: windows-2022
-            artifact: windows-x86_64
-            extension: exe
-          - platform: linux-deb
-            runner: ubuntu-22.04
-            artifact: linux-deb-appimage
-            extension: deb
-          - platform: linux-appimage
-            runner: ubuntu-22.04
-            artifact: linux-deb-appimage
-            extension: AppImage
-          - platform: linux-rpm
-            runner: ubuntu-22.04
-            artifact: linux-rpm
-            extension: rpm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
     env:
-      VERIFY_PLATFORM: ${{ matrix.platform }}
-      VERIFY_VERSION: ${{ needs.identity.outputs.version }}
-      VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
-      SOURCE_SHA: ${{ inputs.source_sha }}
-      BUILD_RUN_ID: ${{ inputs.build_run_id }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
-      BUILD_WORKFLOW_SHA: ${{ needs.identity.outputs.build_workflow_sha }}
-      BUILD_ATTEMPT: ${{ needs.identity.outputs.build_attempt }}
-      ARTIFACT_ID: ${{ fromJSON(needs.identity.outputs.artifacts)[matrix.artifact] }}
-      PACKAGE_EXTENSION: ${{ matrix.extension }}
+      GH_TOKEN: ${{ github.token }}
+      RC_RELEASE_ID: '471264479'
+      RC_TAG: v0.10.131-rc1
+      STABLE_TAG: v0.10.130
+      TOOLS_SHA: c615112a6909512394e9249b3c898f70f1543c22
+      ACCEPTANCE_RUN: '47682262838'
+      ACCEPTED_ASSETS: '{"Nowledge.Mem_0.10.131-rc1_x64.dmg":"sha256:ae9ec4deca553249adc5a4b920d6000825220a888179c06a00d94b49192f4472","Nowledge.Mem_0.10.131-rc1_x64-setup.exe":"sha256:1a2ec97a55e942fa99c70f182f4f67f79f9eb00d35e38db01776bee6a5f462b9","Nowledge.Mem_0.10.131-rc1_amd64.deb":"sha256:5b563b8de14692e7a93fd1c25f09482f3425b03a9281e241fcf7a21a9489612d","Nowledge.Mem_0.10.131-rc1_amd64.AppImage":"sha256:be41c0b0d539a46f0802aa93d1068c52399559c5279b60fc90216babfc4b6d6c","Nowledge.Mem_0.10.131-rc1_aarch64.dmg":"sha256:bd1577a311c43bee7291c4c5520ea4f387cc2ff8a51d6f8c4354d282b99e1997","Nowledge.Mem-0.10.131-1.x86_64.rpm":"sha256:b659f7f366df6d189662e7955f98ad07f418b505b36c00b03ad2a0baa645c6ee"}'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ fromJSON(needs.identity.outputs.artifacts)[matrix.artifact] }}
-          path: packages
-          run-id: ${{ inputs.build_run_id }}
-          github-token: ${{ github.token }}
-      - name: Select exactly one original package
-        id: package
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          packages = list(Path('packages').rglob('*.' + os.environ['PACKAGE_EXTENSION']))
-          assert len(packages) == 1, packages
-          package = packages[0].resolve()
-          assert os.environ['VERIFY_VERSION'] in package.name
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'path={package}\n')
-          PY
-      - name: Install Linux runtime dependencies and DEB
-        if: startsWith(matrix.platform, 'linux-') && matrix.platform != 'linux-rpm'
-        env:
-          PACKAGE: ${{ steps.package.outputs.path }}
-        run: |
-          set -euo pipefail
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 scripts/install_desktop_version_runtime.py \
-            --platform "$VERIFY_PLATFORM" --package "$PACKAGE"
-      - name: Install original NSIS package
-        if: matrix.platform == 'win'
-        env:
-          PACKAGE: ${{ steps.package.outputs.path }}
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os, subprocess
-          from pathlib import Path
-          root = Path(os.environ['LOCALAPPDATA']) / 'version-e2e-install'
-          subprocess.run([os.environ['PACKAGE'], '/S', '/D=' + str(root)], check=True, timeout=480)
-          assert (root / 'nowledge-mem.exe').is_file()
-          PY
-      - name: Execute App, owned backend and installed CLI
-        if: matrix.platform != 'linux-rpm'
-        env:
-          PACKAGE: ${{ steps.package.outputs.path }}
-          NO_AT_BRIDGE: '1'
+      - name: Publish the exact accepted draft without dispatching downstream workflows
         shell: bash
         run: |
           set -euo pipefail
-          args=(--package "$PACKAGE" --platform "$VERIFY_PLATFORM" --version "$VERIFY_VERSION"
-                --source-sha "$SOURCE_SHA" --build-run-id "$BUILD_RUN_ID"
-                --release-tag "$RELEASE_TAG" --build-workflow-sha "$BUILD_WORKFLOW_SHA"
-                --build-attempt "$BUILD_ATTEMPT" --artifact-id "$ARTIFACT_ID"
-                --work "$RUNNER_TEMP/version-e2e" --receipt "receipts/$VERIFY_PLATFORM.json")
-          case "$VERIFY_PLATFORM" in
-            win) args+=(--app "$LOCALAPPDATA/version-e2e-install/nowledge-mem.exe") ;;
-            linux-deb) args+=(--app /usr/bin/nowledge-mem) ;;
-          esac
-          if [[ "$VERIFY_PLATFORM" == linux-* ]]; then
-            dbus-run-session -- xvfb-run -a python scripts/verify_packaged_desktop.py "${args[@]}"
-          else
-            python scripts/verify_packaged_desktop.py "${args[@]}"
-          fi
-      - name: Install and execute original RPM on Fedora
-        if: matrix.platform == 'linux-rpm'
-        env:
-          PACKAGE: ${{ steps.package.outputs.path }}
-        run: |
-          set -euo pipefail
-          mkdir -p receipts "$RUNNER_TEMP/rpm-version-e2e"
-          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" \
-            -v "$RUNNER_TEMP/rpm-version-e2e:/acceptance" -w /workspace \
-            -e PACKAGE="/workspace/${PACKAGE#"$GITHUB_WORKSPACE/"}" \
-            -e VERIFY_VERSION -e VERIFY_RC_VERSION -e SOURCE_SHA -e BUILD_RUN_ID -e GITHUB_ACTIONS \
-            -e RELEASE_TAG -e BUILD_WORKFLOW_SHA -e BUILD_ATTEMPT -e ARTIFACT_ID fedora:44 bash -euc '
-              dnf -y install python3 xorg-x11-server-Xvfb dbus-x11 procps-ng "$PACKAGE"
-              useradd -m acceptance
-              chown acceptance:acceptance /workspace/receipts /acceptance
-              runuser -u acceptance -- dbus-run-session -- xvfb-run -a python3 scripts/verify_packaged_desktop.py \
-                --package "$PACKAGE" --app /usr/bin/nowledge-mem --platform linux-rpm --version "$VERIFY_VERSION" \
-                --source-sha "$SOURCE_SHA" --build-run-id "$BUILD_RUN_ID" \
-                --release-tag "$RELEASE_TAG" --build-workflow-sha "$BUILD_WORKFLOW_SHA" \
-                --build-attempt "$BUILD_ATTEMPT" --artifact-id "$ARTIFACT_ID" \
-                --work /acceptance/work --receipt receipts/linux-rpm.json
-            '
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: version-e2e-${{ matrix.platform }}
-          path: |
-            receipts/*.json
-            ${{ runner.temp }}/version-e2e/app.log
-            ${{ runner.temp }}/rpm-version-e2e/work/app.log
-          if-no-files-found: warn
-          retention-days: 14
-
-  accepted:
-    needs: [identity, native]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: version-e2e-*
-          path: receipts
-      - env:
-          VERIFY_VERSION: ${{ needs.identity.outputs.version }}
-          VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          BUILD_WORKFLOW_SHA: ${{ needs.identity.outputs.build_workflow_sha }}
-          BUILD_ATTEMPT: ${{ needs.identity.outputs.build_attempt }}
-          ARTIFACTS: ${{ needs.identity.outputs.artifacts }}
-        run: python3 scripts/desktop_version_receipts.py receipts
+          release_endpoint="repos/$GITHUB_REPOSITORY/releases/$RC_RELEASE_ID"
+          latest_endpoint="repos/$GITHUB_REPOSITORY/releases/latest"
+          acceptance_endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN"
+          gh api "$acceptance_endpoint" | jq -e --arg sha "$TOOLS_SHA" '
+            .path == ".github/workflows/desktop-version-e2e.yml" and
+            .head_sha == $sha and .status == "completed" and .conclusion == "success"
+          ' >/dev/null
+          gh api "$latest_endpoint" | jq -e --arg tag "$STABLE_TAG" '.tag_name == $tag' >/dev/null
+          verify_release() {
+            jq -e --arg tag "$RC_TAG" --argjson assets "$ACCEPTED_ASSETS" --argjson draft "$1" '
+              .tag_name == $tag and .prerelease == true and .draft == $draft and
+              (.assets | length) == ($assets | length) and
+              all(.assets[]; .state == "uploaded" and .size > 0) and
+              (.assets | map({key: .name, value: .digest}) | from_entries) == $assets
+            ' >/dev/null
+          }
+          gh api "$release_endpoint" | verify_release true
+          gh api --method PATCH "$release_endpoint" \
+            -F draft=false -F prerelease=true -f make_latest=false -f target_commitish="$TOOLS_SHA" | verify_release false
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RC_TAG" |
+            jq -e --arg sha "$TOOLS_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          gh api "$release_endpoint" | verify_release false
+          gh api "$latest_endpoint" | jq -e --arg tag "$STABLE_TAG" '.tag_name == $tag' >/dev/null
+          printf 'Published %s as a Desktop Pre-release. Latest GA is still %s.\n' "$RC_TAG" "$STABLE_TAG"
