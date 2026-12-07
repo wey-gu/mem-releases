@@ -278,8 +278,10 @@ class PackagedVersionContract(unittest.TestCase):
             for platform in PLATFORMS:
                 receipt = dict(template, platform=platform, app_output=f"Nowledge Mem 0.10.104 ({platform})",
                                build_release_output=f"Nowledge Mem 0.10.104-rc2 ({platform})",
+                               package=f"/tmp/Nowledge Mem_{platform}.bundle",
                                artifact_id=identity["artifacts"][PLATFORM_ARTIFACTS[platform]])
                 if platform == 'win':
+                    receipt['package'] = r'C:\fixture\Nowledge Mem_win.bundle'
                     receipt['app_command'] = [r'C:\fixture\Nowledge Mem\nowledge-mem.exe']
                     receipt['windows_package_registration'] = {
                         'DisplayName':'Nowledge Mem', 'DisplayVersion':'0.10.104',
@@ -287,7 +289,8 @@ class PackagedVersionContract(unittest.TestCase):
                 path = root / f"{platform}.json"
                 originals[path] = receipt
                 path.write_text(json.dumps(receipt))
-            self.assertEqual(accept(root, "0.10.104", sha, "123", identity), set(PLATFORMS))
+            expected_assets = {f"Nowledge.Mem_{platform}.bundle": "sha256:" + "b" * 64 for platform in PLATFORMS}
+            self.assertEqual(accept(root, "0.10.104", sha, "123", identity), expected_assets)
             windows = root / 'win.json'
             mutant = copy.deepcopy(originals[windows])
             mutant['windows_package_registration']['DisplayVersion'] = '0.10.103'
@@ -297,7 +300,8 @@ class PackagedVersionContract(unittest.TestCase):
             windows.write_text(json.dumps(originals[windows]))
             first = next(iter(originals))
             for field, bad in (("passed", False), ("version", "0.0.0"), ("source_sha", "c" * 40),
-                               ("build_run_id", "122"), ("package_sha256", ""),
+                               ("build_run_id", "122"), ("package_sha256", ""), ("package", ""),
+                               ("package", "/tmp/Nowledge Mem_win.bundle"),
                                ("release_tag", "v0.10.104-rc1"), ("artifact_id", "999"),
                                ("build_workflow_sha", "d" * 40), ("build_attempt", "2"),
                                ("server_output", ""), ("server_output", "nmem-server 0.10.103"),
