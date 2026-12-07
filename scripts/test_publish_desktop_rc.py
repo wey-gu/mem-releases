@@ -1,5 +1,10 @@
 import copy
 import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import Mock
 
@@ -61,6 +66,31 @@ class PublishDesktopRcTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "all six"):
             publish(REPO, TAG, self.receipts[:-1], gh)
         gh.assert_not_called()
+
+    def test_workflow_resolves_only_canonical_automatic_rcs(self):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-version-e2e.yml"
+        step = path.read_text().split("      - name: Resolve the candidate inputs\n", 1)[1]
+        step = step.split("        run: |\n", 1)[1].split("      - name: Fetch the exact Mem release tag", 1)[0]
+        for event, tag, allowed in (
+            ("workflow_run", TAG, True),
+            ("workflow_run", "v0.10.131", False),
+            ("workflow_run", "v0.10.131-beta1", False),
+            ("workflow_run", "v0.10.131-rc0", False),
+            ("workflow_dispatch", "v0.10.131", True),
+            ("workflow_dispatch", TAG, True),
+        ):
+            with self.subTest(event=event, tag=tag), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "output"
+                env = dict(os.environ, GITHUB_EVENT_NAME=event, AUTO_RELEASE_TAG=tag,
+                           AUTO_BUILD_RUN_ID="101", MANUAL_RELEASE_TAG=tag,
+                           MANUAL_BUILD_RUN_ID="202", GITHUB_OUTPUT=str(output))
+                result = subprocess.run(["bash", "-c", textwrap.dedent(step)], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, allowed)
+                if allowed:
+                    run_id = "101" if event == "workflow_run" else "202"
+                    self.assertEqual(output.read_text(), f"release_tag={tag}\nbuild_run_id={run_id}\n")
+                else:
+                    self.assertFalse(output.exists())
 
     def test_success_requires_public_readback(self):
         gh = Mock(side_effect=[json.dumps(self.draft), "", json.dumps(self.draft)])
