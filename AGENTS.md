@@ -50,6 +50,26 @@ repair PR opened in `nowledge-co/mem` with `severity/critical` to raise merge
 priority. The label does not relax review, CI, or bot-only merge gates and
 must not be used to pull unrelated product work into the release.
 
+# GA and RC source ordering
+
+`v0.10.127` is the GA of the `v0.10.127-rcN` series, not an independent source
+snapshot. For any App version, its GA source commit must equal or descend from
+the highest-numbered RC's source commit in `nowledge-co/mem`. Compare Git
+ancestry, not SHA text, commit dates or workflow completion times. Select `N`
+numerically (`rc10` is newer than `rc9`), including tags whose builds failed or
+are still pending; do not silently promote an older successful RC instead.
+
+Normal RC-to-GA promotion requires equality: the GA source tag, accepted
+highest RC source and promoted artifact provenance must identify the same
+commit. If the intended GA source is a descendant with additional changes,
+first cut and qualify a higher-numbered RC there, then promote its original
+bytes. A newer GA tag must never describe older RC artifacts. Stop on an older,
+divergent or unprovable source relation; do not move existing tags to repair it.
+New RCs must preserve the preceding RC's ancestry. After GA, close that RC
+series and put further changes in the next App version. See
+[the source-ordering procedure](RELEASE_SOP.md#21-ga-and-rc-source-ordering)
+for inventory, examples and recovery boundaries.
+
 # Release version ownership and artifact proof
 
 Treat the App release version as one canonical distribution input, not as a

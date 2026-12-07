@@ -15,6 +15,8 @@ instead of a moving view of `main`.
 - Notes, translations and publication dates belong to the website. Engineering
   worksheets and source/CI/website/artifact receipts belong to mem-releases.
 - Both canonical E2E gates must pass for RELEASE_SHA before any RC/GA tag.
+- The GA source must contain the highest-numbered RC source in Git history;
+  normal promotion uses that exact accepted RC commit and its original bytes.
 - Public Changelog deployment/readback precedes package distribution.
 - Promote accepted RC artifact bytes without rebuilding; preserve all Desktop
   authority, recovery and delivery-readback gates.
@@ -122,6 +124,71 @@ A necessary repair first passes normal main review, is replayed with `-x`,
 receives a new RC and is requalified against its new exact SHA. Legacy replay
 candidates keep their original source and patch-equivalence proof.
 
+### 2.1 GA and RC source ordering
+
+`v0.10.127-rcN` tags are candidates for `v0.10.127`. The GA must not drop source
+changes already present in that version's latest RC. The required relation is
+`highest RC source <= GA source`, where `<=` means equal or a Git ancestor,
+not a comparison of SHA strings, commit timestamps or build completion times.
+This rule applies to every App version.
+
+Before cutting another RC or creating/publishing GA, refresh the remote tag
+inventory and resolve annotated tags to commits in `nowledge-co/mem`. Find the
+largest numeric `N` among that version's exact `v<version>-rcN` tags: `rc10`
+comes after `rc9`. Include pending and failed candidates, not only successful
+GitHub Releases. Missing/truncated inventory, unresolved tags or insufficient
+Git history block the decision. Record the tag inventory, highest RC tag and
+SHA, selected GA source and ancestry result in the release record. Recheck
+immediately before the write; stop if another RC appeared.
+
+A new RC source must equal or descend from the preceding highest RC source.
+If existing candidates diverge, do not assume numeric order proves inclusion:
+stop and reconcile the source lineage through reviewed repairs and a new RC
+that retains the earlier candidates. Preserve the existing fixed-branch and
+`-x` repair rules; this is not permission to merge moving main.
+
+For example, suppose `rc9` points to `A`, `rc10` points to `B`, and the product
+history is `A -> B -> C`. These letters denote commits:
+
+| Intended GA source | Decision |
+| --- | --- |
+| `A` | Block: it is older than the highest RC, `rc10` at `B`. |
+| `B` | Promote `rc10` only after its required source/artifact gates pass. |
+| `C` | Contains `B`, but first build and accept `rc11` at `C`; promote those bytes. |
+| A divergent commit | Block: a later timestamp does not establish ancestry. |
+
+Normal promotion therefore ends with
+`GA source SHA = highest accepted RC source SHA = artifact producer source SHA`.
+Passing the ancestor check alone does not allow a newer GA source to describe
+older artifacts. A pending/failed highest RC blocks promotion; recover its
+original operation or qualify a higher-numbered RC without reusing its tag.
+
+In the product checkout, the following illustrates the two checks when the
+complete remote inventory identifies `rc10` as highest and `RELEASE_SHA` is the
+proposed GA source. Stop on any nonzero result:
+
+```bash
+set -euo pipefail
+LATEST_RC_TAG=v0.10.127-rc10
+LATEST_RC_SHA="$(git rev-parse --verify "${LATEST_RC_TAG}^{commit}")"
+GA_SOURCE_SHA="$(git rev-parse --verify "${RELEASE_SHA}^{commit}")"
+git merge-base --is-ancestor "$LATEST_RC_SHA" "$GA_SOURCE_SHA"
+test "$GA_SOURCE_SHA" = "$LATEST_RC_SHA"
+```
+
+Use the observed version/tag, not this illustrative `rc10`. Read back the GA
+tag's peeled commit and each channel's original producer provenance; repeat
+the identity check before declaring GA complete. Compare product source SHAs
+within Mem only: workflow/tooling tags in mem-releases identify a different
+repository and cannot establish product ancestry.
+
+GA closes that version's RC series: no later `v<version>-rcN` tags may advance
+its source beyond the immutable GA. Further changes use the next App version.
+If an existing GA tag is behind, divergent or disagrees with its artifacts,
+stop normal publication, retain the evidence and use reviewed recovery or a
+corrected higher App version. Never force-move a GA/RC tag, rebuild under an
+existing identity or promote an older RC to conceal the mismatch.
+
 ## 3. Prepare website notes independently
 
 Follow the [release notes and changelog standard](docs/RELEASE_NOTES_GUIDE.md)
@@ -175,7 +242,8 @@ source manifest check or manual inspection substitutes for a required gate.
 Create coordinated annotated `v<version>-rcN` tags from `RELEASE_SHA` in each
 source repository required by the release workflow, then trigger the official
 RC workflows. Verify tag-to-SHA readback before treating the workflow as a
-candidate build.
+candidate build. First apply section 2.1's RC inventory and source-ordering
+checks; a higher RC number does not authorize a source rollback.
 
 The RC must prove the actual published artifacts: install the desktop package,
 verify the embedded native binary and updater path, run the required
@@ -235,6 +303,11 @@ post-build proof.
 ## 6. Promote the tested RC to GA
 
 ### 6.1 Promote the core release
+
+Apply section 2.1 before creating the product GA tag or dispatching promotion.
+Use the highest-numbered RC only once qualified; require the GA source tag
+and all promoted producer sources to equal its source SHA. A newer intended source
+requires a new accepted RC, not a GA tag pointing ahead of the promoted bytes.
 
 Once the core RC artifacts have passed their smoke gates, run
 `promote-rc-to-ga.yml`. It promotes Docker, macOS, Windows, DEB, and AppImage
@@ -561,6 +634,9 @@ Skipping RC is reserved for an isolated, low-risk change with a previously
 validated release pipeline. A versioned App release, a changed release
 workflow, a renamed private dependency, or any native bundle change always
 uses the RC path.
+
+The fast path does not bypass section 2.1. If this App version already has an
+RC series, qualify its highest candidate (or a new higher RC) and use promotion.
 
 If an approved fast path uses `release-desktop.yml` directly with a clean
 semver tag, its publish job requires and uploads all six desktop artifacts,
