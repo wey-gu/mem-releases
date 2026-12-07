@@ -1,10 +1,18 @@
 # Packaged Desktop version acceptance
 
-After each RC build, run `desktop-version-e2e.yml` with its exact completed
-tag-push `release-desktop` run ID, source RC tag, and full Mem `RELEASE_SHA`. Retain the
-test workflow SHA/run URL alongside the release record. This is a read-only
-acceptance workflow: it does not build replacements, publish packages, promote
-GA, or change the update authority.
+A successful `release-desktop` run triggered by a canonical RC tag in this
+repository automatically starts `desktop-version-e2e.yml` on `main`. Once the
+six exact package receipts pass, the publisher verifies the uploaded GitHub
+assets against them and publishes the existing draft as a GitHub Pre-release.
+Only the GitHub Pre-release is made public. The stable Desktop feed, APT, and
+GA promotion continue through their existing workflows. Opted-in Macs can
+then discover the RC.
+
+For a held release, use a manual, immutable tagged Desktop build and manually
+run `desktop-version-e2e.yml` with the exact completed build run ID, source tag,
+and full Mem `RELEASE_SHA`. The manual verification path keeps the release in
+its current state. Retain the verification run URL and workflow SHA alongside
+the release record.
 
 The workflow downloads the original artifacts from that run and requires all
 six packaging paths: ARM DMG, Intel DMG, NSIS, DEB, AppImage, and RPM. It copies
@@ -13,8 +21,8 @@ and uses AppImage's extracted AppRun with its original APPIMAGE/APPDIR identity.
 RPM executes as an unprivileged user on Fedora; each other case uses a fresh
 native hosted runner. Do not run the verifier against a developer profile.
 
-The build run must identify that exact RC tag, including its suffix. Manual or
-repository-dispatch builds lack that verifiable run identity and are rejected.
+The build run must identify that exact RC tag, including its suffix. Manual builds must use the canonical release tag or an approved immutable
+release-tools repair tag. Repository-dispatch builds are rejected.
 Receipts also bind the build workflow commit, attempt and immutable artifact ID;
 another RC built from the same source version and SHA cannot qualify this one.
 
