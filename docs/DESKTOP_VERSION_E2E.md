@@ -37,9 +37,10 @@ through `--build-release-version`. This value is bound in every platform
 receipt. Historical source without the stamp retains the numeric version
 check. `browse-now` retains its independent component version.
 
-### Publish an accepted Desktop RC for internal testing
+### Legacy private pilot publication
 
-Use the audited `desktop-update-control` action `preview_publish` on main.
+The public RC channel uses GitHub Pre-releases. For a separately authorized
+private pilot, use the audited `desktop-update-control` action `preview_publish` on main.
 Before provisioning its credentials, configure and verify the dedicated
 `desktop-preview-publish` GitHub environment with a main-only branch policy
 and the required production reviewers. Pass `verification_run_id` as a JSON
