@@ -88,5 +88,22 @@ class UploadAdmissionTest(unittest.TestCase):
         self.assertTrue(all(call.args[0] == "GET" for call in client.call.call_args_list))
 
 
+class TestFlightRetryPolicyTest(unittest.TestCase):
+    def test_invalid_qc_state_means_already_submitted(self):
+        self.assertTrue(module.already_submitted("422 ENTITY_UNPROCESSABLE.INVALID_QC_STATE"))
+        self.assertTrue(module.already_submitted("build already submitted"))
+        self.assertFalse(module.already_submitted("network unavailable"))
+
+    def test_group_attach_retries_processing_states(self):
+        for message in [
+            "Build is not in an externally assignable state.",
+            "ENTITY_UNPROCESSABLE.INVALID_QC_STATE",
+            "There is no resource of type 'builds' with id 123",
+        ]:
+            with self.subTest(message=message):
+                self.assertTrue(module.retry_attach(message))
+        self.assertFalse(module.retry_attach("403 forbidden"))
+
+
 if __name__ == "__main__":
     unittest.main()

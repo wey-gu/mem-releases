@@ -36,6 +36,18 @@ POLL_SECONDS = 30
 BUNDLE_ID = "co.nowledge.mem.mobile"
 
 
+def already_submitted(message: str) -> bool:
+    return "ENTITY_ERROR" in message or "already" in message.lower() or "INVALID_QC_STATE" in message
+
+
+def retry_attach(message: str) -> bool:
+    return (
+        "externally assignable" in message
+        or "INVALID_QC_STATE" in message
+        or "no resource of type 'builds'" in message
+    )
+
+
 def _token(key_id: str, issuer: str, private_key: str) -> str:
     now = int(time.time())
     return jwt.encode(
@@ -212,8 +224,10 @@ def main() -> int:
                           "relationships": {"build": {"data": {
                               "type": "builds", "id": build["id"]}}}}})
         except RuntimeError as error:
-            # A retry reaching this point again is normal, not a failure.
-            if "ENTITY_ERROR" in str(error) or "already" in str(error).lower():
+            # A retry reaching this point again is normal, not a failure. An
+            # earlier successful submission can surface as INVALID_QC_STATE
+            # instead of an "already" message.
+            if already_submitted(str(error)):
                 review = "already submitted for Beta App Review"
             else:
                 raise
@@ -221,7 +235,7 @@ def main() -> int:
 
         # Attaching can only succeed once review has been requested, and Apple
         # takes a moment to move the build into that state.
-        for attempt in range(10):
+        for attempt in range(20):
             try:
                 client.call(
                     "POST", f"/v1/betaGroups/{group}/relationships/builds",
@@ -229,8 +243,8 @@ def main() -> int:
                 print(f"attached build {build['id']} to beta group {group}")
                 break
             except RuntimeError as error:
-                if "externally assignable" in str(error) and attempt < 9:
-                    print("not externally assignable yet; waiting")
+                if attempt < 19 and retry_attach(str(error)):
+                    print("build not externally assignable yet; waiting")
                     time.sleep(30)
                     continue
                 raise
