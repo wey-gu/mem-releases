@@ -38,17 +38,42 @@ is required before preparing the next Desktop release.
 
 # Release candidate integrity
 
-For a new Nowledge Mem App release, select an exact already-merged `main`
-commit with the intended version, then create `release/<version>` at that SHA.
-If a version bump is needed, merge one version-only PR first, independently of
-website notes. The selected commit is both `RELEASE_BASE_SHA` and `RELEASE_SHA`;
-never merge moving main into the fixed branch. No website gitlink, engineering
-release prose or GA date commit is required in Mem.
+Every new Nowledge Mem App RC and GA must be cut from an exact commit already
+merged into `nowledge-co/mem:main`, carrying the intended version. Prove that
+source SHA is an ancestor of freshly fetched `origin/main`; a reviewed patch
+or a release-branch-only commit is not enough. If a version bump is needed,
+merge one version-only PR first, independently of website notes. The selected
+commit is both `RELEASE_BASE_SHA` and `RELEASE_SHA`. Freeze the first cut as
+`release/<version>` and later RCs at separate fixed refs when their SHA changes;
+never merge moving main into an existing candidate. No website gitlink,
+engineering release prose or GA date commit is required in Mem.
 
 During an active release, label that PR and any necessary reviewed release
 repair PR opened in `nowledge-co/mem` with `severity/critical` to raise merge
 priority. The label does not relax review, CI, or bot-only merge gates and
 must not be used to pull unrelated product work into the release.
+
+# GA and RC source ordering
+
+`v0.10.127` is the GA of the `v0.10.127-rcN` series, not an independent source
+snapshot. For any App version, its GA source commit must equal or descend from
+the highest-numbered RC's source commit in `nowledge-co/mem`. Compare Git
+ancestry, not SHA text, commit dates or workflow completion times. Select `N`
+numerically (`rc10` is newer than `rc9`), including tags whose builds failed or
+are still pending; do not silently promote an older successful RC instead.
+
+Normal RC-to-GA promotion requires equality: the GA source tag, accepted
+highest RC source and promoted artifact provenance must identify the same
+main-reachable commit. GA names that tested main snapshot; it does not select
+the moving main HEAD again at promotion time. If the intended GA source is a
+descendant with additional changes, first cut and qualify a higher-numbered
+RC from that merged main commit, then promote its original bytes. A newer GA
+tag must never describe older RC artifacts. Stop on an older, divergent or
+unprovable source relation; do not move existing tags to repair it.
+New RCs must preserve the preceding RC's ancestry. After GA, close that RC
+series and put further changes in the next App version. See
+[the source-ordering procedure](RELEASE_SOP.md#21-ga-and-rc-source-ordering)
+for inventory, examples and recovery boundaries.
 
 # Release version ownership and artifact proof
 
@@ -87,10 +112,11 @@ waive this gate.
 
 1. Merge the required version-only PR through normal review, CI and bot gates.
    Skip it when the intended version is already present in the selected source.
-2. Select an exact main-reachable commit with that version. Record it as both
-   `RELEASE_BASE_SHA` and `RELEASE_SHA`, then create `release/<version>` there.
-   Audit the full previous-published-GA..RELEASE_SHA range. Later main changes
-   belong to a later release; do not replay metadata to create a new SHA.
+2. For each RC and GA, select an exact main-reachable commit with that version.
+   Record it as both `RELEASE_BASE_SHA` and `RELEASE_SHA`, then freeze the
+   candidate ref there. Audit the full previous-published-GA..RELEASE_SHA range.
+   Later main changes require a separately qualified candidate; do not replay
+   metadata to create a new SHA or move an existing candidate's fixed ref.
 3. Mem owns `nmem-rs/crates/nmem-server/src/assets/openapi.json` and its typed
    generation. Product API changes update it in their own Mem PR. The canonical
    website synchronizes from a fixed merged Mem SHA, records its digest and
@@ -108,8 +134,10 @@ waive this gate.
    Keep engineering worksheets and delivery evidence in mem-releases. Do not
    merge the release branch back or submit release-only parent metadata to Mem.
 
-Existing candidates retain their original frozen base and reviewed `-x`
-provenance. Exceptional release repairs first land through normal review on
-main, are replayed with `git cherry-pick -x`, and require a new RC plus fresh
-exact-SHA qualification. The new main-reachable path does not rewrite old tags
-or admit unrelated product work into an existing candidate.
+Retain existing tags, frozen records and historical `-x` provenance as evidence;
+they do not exempt an RC or GA from the main-source requirement. Release
+repairs first land through normal review and CI on main, then a new RC selects
+that actual merged commit and receives fresh exact-SHA qualification. Do not
+cherry-pick onto a release branch to manufacture an off-main release SHA. If
+an existing candidate cannot satisfy both main reachability and RC ancestry,
+stop and use reviewed recovery or a higher App version without rewriting tags.
