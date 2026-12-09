@@ -85,6 +85,22 @@ test('uses manual redirects supported by the deployed runtime and rejects redire
   assert.equal(calls, 1);
 });
 
+test('classifies failures without exposing credentials or upstream text', async () => {
+  const failures = [
+    [request(), { ...baseEnv, DESKTOP_UPDATE_OPERATOR_TOKENS_STORE: { get: async () => { throw new Error(token); } } }, fetch, 'operator_credential_store_unavailable', 503],
+    [request(), baseEnv, async () => { throw new Error(token); }, 'operator_upstream_transport_failed', 503],
+    [request(), baseEnv, async () => new Response(token), 'operator_upstream_response_invalid', 503],
+    [request({ action: 'invalid' }), baseEnv, fetch, 'operator_request_invalid', 400],
+  ];
+  for (const [req, env, fetcher, code, status] of failures) {
+    const response = await handleOperatorRequest(req, env, fetcher);
+    assert.equal(response.status, status);
+    const body = await response.text();
+    assert.equal(JSON.parse(body).error_code, code);
+    assert.ok(!body.includes(token));
+  }
+});
+
 test('fails closed for a bad nonce or mismatched receipt actor', async () => {
   assert.equal((await handleOperatorRequest(request(undefined, 'wrong'), baseEnv)).status, 401);
   const response = await handleOperatorRequest(request({

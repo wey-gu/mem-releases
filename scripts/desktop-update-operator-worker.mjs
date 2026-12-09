@@ -58,6 +58,7 @@ async function readOperatorToken(env) {
 }
 
 export async function handleOperatorRequest(request, env, fetcher = fetch) {
+  let stage = 'request';
   try {
     const url = new URL(request.url);
     if (request.method !== 'POST' || url.pathname !== '/invoke') {
@@ -69,11 +70,13 @@ export async function handleOperatorRequest(request, env, fetcher = fetch) {
     }
 
     const operation = await readRequest(request);
+    stage = 'credential_store';
     const token = await readOperatorToken(env);
     const history = operation.action === 'history';
     const read = READ_ACTIONS.has(operation.action);
     const target = new URL(history ? '/admin/desktop-updates/history' : '/admin/desktop-updates', env.TARGET_ORIGIN);
     if (history && operation.limit) target.searchParams.set('limit', String(operation.limit));
+    stage = 'upstream_transport';
     const response = await fetcher(target, {
       method: read ? 'GET' : 'POST',
       redirect: 'manual',
@@ -87,13 +90,21 @@ export async function handleOperatorRequest(request, env, fetcher = fetch) {
     if (response.status >= 300 && response.status < 400) {
       return json({ error_code: 'operator_upstream_redirect' }, 502);
     }
+    stage = 'upstream_response';
     const result = await response.json();
     if (response.ok && !read && result.actor !== env.OPERATOR_NAME) {
       return json({ error_code: 'operator_identity_mismatch' }, 502);
     }
     return json(result, response.status);
   } catch {
-    return json({ error_code: 'operator_gateway_unavailable' }, 503);
+    const errorCode = {
+      request: 'operator_request_invalid',
+      credential_store: 'operator_credential_store_unavailable',
+      upstream_transport: 'operator_upstream_transport_failed',
+      upstream_response: 'operator_upstream_response_invalid',
+    }[stage];
+    console.error(JSON.stringify({ event: 'desktop_update_operator_failure', stage, error_code: errorCode }));
+    return json({ error_code: errorCode }, stage === 'request' ? 400 : 503);
   }
 }
 
