@@ -255,7 +255,15 @@ class GAPromotionContractTest(unittest.TestCase):
                     git("-c", "user.name=Release Contract", "-c", "user.email=release-contract@example.invalid",
                         "commit", "--no-gpg-sign", "-qm", "Record candidate dependency")
                     output = root / "github-output"
-                    result = subprocess.run(["bash", "-c", script], cwd=root, check=False,
+                    if name == "release-desktop.yml":
+                        self.assertIn("TOOLS_SHA: ${{ github.sha }}", resolver)
+                        self.assertIn("scripts/resolve-desktop-dependency.sh?ref=$TOOLS_SHA", script)
+                        candidate = git("rev-parse", "HEAD").stdout.strip()
+                        command = ["bash", str(ROOT / "scripts" / "resolve-desktop-dependency.sh"),
+                                   str(root), candidate]
+                    else:
+                        command = ["bash", "-c", script]
+                    result = subprocess.run(command, cwd=root, check=False,
                                             env={**git_env, "GITHUB_OUTPUT": str(output)},
                                             capture_output=True, text=True)
                     expected = {
