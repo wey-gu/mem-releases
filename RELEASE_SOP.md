@@ -250,6 +250,17 @@ Run source preflight against RELEASE_SHA. Require terminal success for both
 `ci/mem-frontend-e2e` and `ci/mem-shell-e2e` on that SHA before any RC/GA tag or
 package distribution. Record source SHA and context/run URLs. Failed, missing,
 pending, cancelled, skipped, superseded and different-SHA results block tags.
+Before tagging, fetch the reviewed tools tag in the tools checkout and run:
+
+```bash
+bash scripts/preflight-desktop-dependency.sh /path/to/mem \
+  "release-tools/<reviewed-tag>" "$RELEASE_SHA"
+```
+
+This invokes the same resolver as Desktop builds at the selected tools commit.
+If the reviewed ref fails, the command still exits nonzero even when fetched
+`origin/main` accepts the source. Review the newer tools commit before using it.
+
 A main postsubmit is reusable only because the candidate retains that exact
 merged SHA. Arrange controlled exact-SHA CI if normal CI did not test it.
 

@@ -542,46 +542,17 @@ jobs:
         name: Resolve HawDB dependency
         id: desktop_dependency
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLS_REPOSITORY: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if grep -q -- '--init-desktop-https' nowledge-graph/scripts/build-rust-bundle.sh; then
-            entry="$(git ls-tree HEAD hawdb)"
-            if [[ -z "$entry" ]]; then
-              # nowledge-co/mem#7222: HawDB is a crates.io dependency of the nmem-rs
-              # workspace, pinned (version + checksum) in nmem-rs/Cargo.lock, and the
-              # build script fetches it itself. Nothing to check out, but the build
-              # still needs Python 3.11+ (tomllib) to read that pin.
-              registry="$(awk '
-                /^\[\[package\]\]/ { name = ""; next }
-                /^name = / { name = $3; next }
-                /^source = / && name == "\"hawdb\"" { print $3 }
-              ' nmem-rs/Cargo.lock 2>/dev/null || true)"
-              if [[ "$registry" == '"registry+https://github.com/rust-lang/crates.io-index"' ]]; then
-                echo "mode=registry" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              # Upstream-main HawDB pins are exact Git revisions (nowledge-co/mem#11689).
-              # The build script fetches and verifies the checksummed archive itself;
-              # no checkout or registry entry is needed here.
-              if [[ "$registry" =~ ^\"git\+https://github\.com/nowledge-co/hawdb\.git\?rev=([0-9a-f]{40})#([0-9a-f]{40})\"$ ]] && \
-                 [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
-                echo "mode=archive" >> "$GITHUB_OUTPUT"
-                echo "hawdb_rev=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              echo "::error::Source must pin HawDB as one crates.io package or an exact Git revision in nmem-rs/Cargo.lock (or, before #7222, as an exact dependency gitlink)." >&2
-              exit 1
-            fi
-            read -r entry_mode kind sha dependency_path <<< "$entry"
-            if ! [[ "$entry_mode" == 160000 && "$kind" == commit && "$sha" =~ ^[0-9a-f]{40}$ && "$dependency_path" == hawdb ]]; then
-              echo "::error::Source must record HawDB as an exact dependency gitlink." >&2
-              exit 1
-            fi
-            {
-              echo "mode=gitlink"
-              echo "sha=$sha"
-            } >> "$GITHUB_OUTPUT"
-          fi
+          resolver="$RUNNER_TEMP/resolve-desktop-dependency.sh"
+          gh api --header 'Accept: application/vnd.github.raw+json' \
+            "repos/$TOOLS_REPOSITORY/contents/scripts/resolve-desktop-dependency.sh?ref=$TOOLS_SHA" \
+            > "$resolver"
+          bash "$resolver" "$PWD" "$(git rev-parse HEAD)"
 
       - &checkout_hawdb_dependency
         name: Checkout HawDB dependency
