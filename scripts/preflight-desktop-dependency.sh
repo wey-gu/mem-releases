@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 3 || "$2" != release-tools/* || ! "$3" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "Usage: bash scripts/preflight-desktop-dependency.sh SOURCE_CHECKOUT release-tools/TAG RELEASE_SHA" >&2
+usage() {
+  echo "Usage: bash scripts/preflight-desktop-dependency.sh SOURCE_CHECKOUT TOOLS_SHA_OR_TAG RELEASE_SHA" >&2
   exit 2
+}
+
+if [[ $# != 3 || ! "$3" =~ ^[0-9a-f]{40}$ ]]; then
+  usage
 fi
 
 source_checkout="$1"
-tools_ref="refs/tags/$2"
+case "$2" in
+  release-tools/*) tools_ref="refs/tags/$2" ;;
+  refs/tags/release-tools/* | refs/tags/v*-*) tools_ref="$2" ;;
+  *)
+    [[ "$2" =~ ^[0-9a-f]{40}$ ]] || usage
+    tools_ref="$2"
+    ;;
+esac
 release_sha="$3"
 tools_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 resolver_path=scripts/resolve-desktop-dependency.sh
@@ -17,7 +28,7 @@ trap 'rm -f -- "$resolver"' EXIT
 
 check_resolver() {
   git -C "$tools_dir" show "$1:$resolver_path" > "$resolver" &&
-    bash "$resolver" "$source_checkout" "$release_sha"
+    (unset GITHUB_OUTPUT; exec bash "$resolver" "$source_checkout" "$release_sha")
 }
 
 echo "Checking source $release_sha with $tools_ref ($tools_sha)" >&2

@@ -219,11 +219,15 @@ class GAPromotionContractTest(unittest.TestCase):
                 "registry-twice": (f'[[package]]\nname = "hawdb"\nversion = "0.8.0"\n{crates_io}\n'
                                    f'[[package]]\nname = "hawdb"\nversion = "0.7.0"\n{crates_io}\n'),
                 "git-source": '[[package]]\nname = "hawdb"\nversion = "0.8.0"\nsource = "git+https://example.invalid/hawdb"\n',
+                "archive": ('[[package]]\nname = "hawdb"\nversion = "0.8.0"\n'
+                            f'source = "git+https://github.com/nowledge-co/hawdb.git?rev={expected_sha}#{expected_sha}"\n'),
                 "other-only": f'[[package]]\nname = "hawdb-adapter"\nversion = "0.8.0"\n{crates_io}\n',
             }
             cases = ((True, "gitlink"), (False, "missing"), (True, "blob"), (True, "missing"),
                      (True, "registry"), (True, "registry-twice"), (True, "git-source"),
                      (True, "other-only"))
+            if name == "release-desktop.yml":
+                cases += ((True, "archive"),)
             for has_contract, entry_kind in cases:
                 with (
                     self.subTest(workflow=name, has_contract=has_contract, entry_kind=entry_kind),
@@ -270,6 +274,7 @@ class GAPromotionContractTest(unittest.TestCase):
                         "gitlink": f"mode=gitlink\nsha={expected_sha}\n",
                         # nowledge-co/mem#7222: crates.io HawDB, no checkout.
                         "registry": "mode=registry\n",
+                        "archive": f"mode=archive\nhawdb_rev={expected_sha}\n",
                     }
                     if has_contract and entry_kind not in expected:
                         self.assertNotEqual(
@@ -280,6 +285,76 @@ class GAPromotionContractTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(output.read_text() if output.exists() else "",
                                          expected[entry_kind] if has_contract else "")
+
+    def test_desktop_preflight_checks_the_tools_commit_the_rc_will_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "mem"
+            tools = root / "release-tools"
+            source.mkdir()
+            tools.mkdir()
+            env = {
+                **os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "Release Contract", "GIT_AUTHOR_EMAIL": "author@example.invalid",
+                "GIT_COMMITTER_NAME": "Release Contract", "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+            }
+
+            def git(repo, *args):
+                return subprocess.run(["git", "-C", str(repo), *args], env=env, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            def commit(repo):
+                git(repo, "add", ".")
+                git(repo, "commit", "--no-gpg-sign", "-qm", "fixture snapshot")
+                return git(repo, "rev-parse", "HEAD")
+
+            git(source, "init", "-q")
+            bundle = source / "nowledge-graph/scripts/build-rust-bundle.sh"
+            bundle.parent.mkdir(parents=True)
+            bundle.write_text("--init-desktop-https\n")
+            lock = source / "nmem-rs/Cargo.lock"
+            lock.parent.mkdir()
+            dependency = "080bf3713c696a80f8958345551b9cdec5fba825"
+            lock.write_text(f'[[package]]\nname = "hawdb"\nversion = "0.8.0"\n'
+                            f'source = "git+https://github.com/nowledge-co/hawdb.git?rev={dependency}#{dependency}"\n')
+            release_sha = commit(source)
+            lock.write_text('[[package]]\nname = "hawdb"\nversion = "0.8.0"\nsource = "invalid"\n')
+            unrelated_head = commit(source)
+
+            git(tools, "init", "-q")
+            scripts = tools / "scripts"
+            scripts.mkdir()
+            resolver = scripts / "resolve-desktop-dependency.sh"
+            resolver.write_text("exit 1\n")
+            rejected_tools = commit(tools)
+            git(tools, "tag", "release-tools/rejected", rejected_tools)
+            resolver.write_text((ROOT / "scripts/resolve-desktop-dependency.sh").read_text())
+            accepted_tools = commit(tools)
+            git(tools, "tag", "v0.10.135-rc2", accepted_tools)
+            git(tools, "update-ref", "refs/remotes/origin/main", accepted_tools)
+            wrapper = scripts / "preflight-desktop-dependency.sh"
+            wrapper.write_text((ROOT / "scripts/preflight-desktop-dependency.sh").read_text())
+            workflow_output = root / "github-output"
+
+            def preflight(ref, sha=release_sha):
+                return subprocess.run(["bash", str(wrapper), str(source), ref, sha], check=False,
+                                      capture_output=True, text=True,
+                                      env={**env, "GITHUB_OUTPUT": str(workflow_output)})
+
+            for ref in (accepted_tools, "refs/tags/v0.10.135-rc2"):
+                with self.subTest(ref=ref):
+                    result = preflight(ref)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(accepted_tools, result.stderr)
+                    self.assertEqual(result.stdout, f"mode=archive\nhawdb_rev={dependency}\n")
+            old = preflight("release-tools/rejected")
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn(rejected_tools, old.stderr)
+            self.assertIn(f"Tools commit {accepted_tools} accepts this source", old.stderr)
+            self.assertEqual(old.stdout, "")
+            self.assertNotEqual(preflight(accepted_tools, unrelated_head).returncode, 0)
+            self.assertEqual(preflight("main").returncode, 2)
+            self.assertFalse(workflow_output.exists())
 
     def test_build_initialization_uses_source_contract_before_cargo_and_propagates_failure(self):
         workflow = (ROOT / ".github" / "workflows" / "release-desktop.yml").read_text()

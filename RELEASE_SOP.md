@@ -250,16 +250,18 @@ Run source preflight against RELEASE_SHA. Require terminal success for both
 `ci/mem-frontend-e2e` and `ci/mem-shell-e2e` on that SHA before any RC/GA tag or
 package distribution. Record source SHA and context/run URLs. Failed, missing,
 pending, cancelled, skipped, superseded and different-SHA results block tags.
-Before tagging, fetch the reviewed tools tag in the tools checkout and run:
+Before tagging, fetch the reviewed Release Tools commit and record its full SHA
+as `TOOLS_SHA`. From the Release Tools checkout run:
 
 ```bash
-bash scripts/preflight-desktop-dependency.sh /path/to/mem \
-  "release-tools/<reviewed-tag>" "$RELEASE_SHA"
+bash scripts/preflight-desktop-dependency.sh /path/to/mem "$TOOLS_SHA" "$RELEASE_SHA"
 ```
 
-This invokes the same resolver as Desktop builds at the selected tools commit.
-If the reviewed ref fails, the command still exits nonzero even when fetched
-`origin/main` accepts the source. Review the newer tools commit before using it.
+This invokes the resolver Desktop builds load from their workflow commit. A
+fetched `refs/tags/v<version>-rcN` or `release-tools/<reviewed-tag>` can also
+identify that commit. If the selected ref fails, the command exits nonzero even
+when fetched `origin/main` accepts the source. Review the newer tools commit
+and rerun preflight before selecting it.
 
 A main postsubmit is reusable only because the candidate retains that exact
 merged SHA. Arrange controlled exact-SHA CI if normal CI did not test it.
@@ -273,10 +275,14 @@ source manifest check or manual inspection substitutes for a required gate.
 ## 5. Cut and smoke the RC
 
 Create coordinated annotated `v<version>-rcN` tags from `RELEASE_SHA` in each
-source repository required by the release workflow, then trigger the official
-RC workflows. Verify tag-to-SHA readback before treating the workflow as a
-candidate build. First apply section 2.1's RC inventory and source-ordering
-checks; a higher RC number does not authorize a source rollback.
+source repository required by the release workflow. In the Release Tools
+repository, create the matching RC tag at `TOOLS_SHA`. A tag-triggered Desktop
+build uses that tag's workflow and resolver. For a manual Desktop dispatch,
+set `--ref` to the RC tools tag or a reviewed `release-tools/` tag resolving to
+the same `TOOLS_SHA`. Use repository dispatch only when the default branch still
+points to that `TOOLS_SHA`. Verify the tag targets and the started workflow's
+head SHA before treating the run as a candidate build. First apply section
+2.1's RC inventory and source-ordering checks.
 
 The RC must prove the actual published artifacts: install the desktop package,
 verify the embedded native binary and updater path, run the required
