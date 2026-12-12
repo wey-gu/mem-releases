@@ -1,6 +1,9 @@
 name: desktop-version-e2e
 
 on:
+  workflow_run:
+    workflows: [release-desktop]
+    types: [completed]
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -28,7 +31,8 @@ on:
       - scripts/test_verify_packaged_desktop.py
       - scripts/install_desktop_version_runtime.py
       - scripts/test_install_desktop_version_runtime.py
-      - scripts/desktop_version_receipts.py
+      - scripts/publish_desktop_rc.py
+      - scripts/test_publish_desktop_rc.py
 
 permissions:
   contents: read
@@ -43,6 +47,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: |
+          python -m unittest discover -s scripts -p test_publish_desktop_rc.py -v
           python -m unittest discover -s scripts -p test_verify_packaged_desktop.py -v
           python -m unittest discover -s scripts -p test_install_desktop_version_runtime.py -v
       - name: Diagnose Ubuntu runtime DNS
@@ -74,22 +79,43 @@ jobs:
         run: python -m unittest test_verify_packaged_desktop.WindowsCommandContract -v
 
   identity:
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.ref == 'refs/heads/main' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       startsWith(github.event.workflow_run.head_branch, 'v') &&
+       contains(github.event.workflow_run.head_branch, '-rc'))
     runs-on: ubuntu-22.04
     timeout-minutes: 5
+    env:
+      BUILD_RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+      RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}
     outputs:
       version: ${{ steps.identity.outputs.version }}
       rc_version: ${{ steps.identity.outputs.rc_version }}
       build_workflow_sha: ${{ steps.identity.outputs.build_workflow_sha }}
       build_attempt: ${{ steps.identity.outputs.build_attempt }}
       artifacts: ${{ steps.identity.outputs.artifacts }}
+      build_run_id: ${{ env.BUILD_RUN_ID }}
+      release_tag: ${{ env.RELEASE_TAG }}
+      source_sha: ${{ steps.identity.outputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Require a canonical automatic RC tag
+        if: github.event_name == 'workflow_run'
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc[1-9][0-9]*$ ]]; then
+            echo "::error::Automatic Desktop RC verification requires a canonical RC tag."
+            exit 1
+          fi
       - name: Fetch the exact Mem release tag
         uses: actions/checkout@v4
         with:
           repository: nowledge-co/mem
-          ref: refs/tags/${{ inputs.release_tag }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           token: ${{ secrets.MEM_REPO_TOKEN }}
           path: candidate-source
           sparse-checkout: .github
@@ -97,8 +123,6 @@ jobs:
       - id: identity
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           BUILD_TOOLS_TAG: ${{ inputs.build_tools_tag }}
         run: |
@@ -107,7 +131,10 @@ jobs:
           sys.path.insert(0, 'scripts')
           from desktop_version_receipts import validate_build_identity
           from verify_packaged_desktop import source_rc_version, verify_source_checkout
-          env = os.environ
+          env = os.environ.copy()
+          if env['GITHUB_EVENT_NAME'] == 'workflow_run':
+              env['SOURCE_SHA'] = subprocess.check_output(
+                  ['git', '-C', 'candidate-source', 'rev-parse', 'HEAD'], text=True).strip()
           assert re.fullmatch(r'[1-9][0-9]*', env['BUILD_RUN_ID'])
           match = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc[1-9][0-9]*)?', env['RELEASE_TAG'])
           assert match and re.fullmatch(r'[0-9a-f]{40}', env['SOURCE_SHA'])
@@ -116,6 +143,11 @@ jobs:
           repo = env['GITHUB_REPOSITORY']
           run = api(f'repos/{repo}/actions/runs/{env["BUILD_RUN_ID"]}')
           assert run['repository']['full_name'] == repo
+          if env['GITHUB_EVENT_NAME'] == 'workflow_run':
+              producer = json.load(open(env['GITHUB_EVENT_PATH']))['workflow_run']
+              assert run['event'] == 'push' and run['conclusion'] == 'success'
+              assert run['head_repository']['full_name'] == repo
+              assert run['run_attempt'] == producer['run_attempt'] and run['head_sha'] == producer['head_sha']
           # Normal builds use the immutable release tag. A tools-only RC repair
           # uses a separate candidate-bound immutable tag merged through main.
           tools_tag = env['BUILD_TOOLS_TAG'] or None
@@ -123,11 +155,12 @@ jobs:
           if tools_tag is not None:
               pattern = re.escape(f"release-tools/{env['RELEASE_TAG'][1:]}-r") + r'[1-9][0-9]*'
               assert re.fullmatch(pattern, tools_tag), 'Tools tag is not bound to this candidate'
-              api(f'repos/{repo}/git/ref/tags/{tools_tag}')  # A branch name is not a tools tag.
-          tools = api(f'repos/{repo}/commits/{tools_ref}')
-          if tools_tag is not None:
+          require_merged_tag = tools_tag is not None or env['GITHUB_EVENT_NAME'] == 'workflow_run'
+          tools_commit_ref = f'refs/tags/{tools_ref}' if require_merged_tag else tools_ref
+          tools = api(f'repos/{repo}/commits/{tools_commit_ref}')
+          if require_merged_tag:
               ancestry = api(f"repos/{repo}/compare/{tools['sha']}...main")
-              assert ancestry['merge_base_commit']['sha'] == tools['sha'], 'Tools repair is not merged main'
+              assert ancestry['merge_base_commit']['sha'] == tools['sha'], 'Release tools are not merged main'
           jobs = None
           if run['conclusion'] != 'success':
               inventory = api(f'repos/{repo}/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs?per_page=100')
@@ -147,6 +180,7 @@ jobs:
                       'rc_version': rc_version}
           open('desktop-build-identity.json', 'w').write(json.dumps(identity, indent=2) + '\n')
           with open(env['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'source_sha={env["SOURCE_SHA"]}\n')
               output.write(f'version={match.group(1)}\n')
               output.write(f'rc_version={rc_version}\n')
               output.write(f'build_workflow_sha={run["head_sha"]}\n')
@@ -195,9 +229,9 @@ jobs:
       VERIFY_PLATFORM: ${{ matrix.platform }}
       VERIFY_VERSION: ${{ needs.identity.outputs.version }}
       VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
-      SOURCE_SHA: ${{ inputs.source_sha }}
-      BUILD_RUN_ID: ${{ inputs.build_run_id }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ needs.identity.outputs.source_sha }}
+      BUILD_RUN_ID: ${{ needs.identity.outputs.build_run_id }}
+      RELEASE_TAG: ${{ needs.identity.outputs.release_tag }}
       BUILD_WORKFLOW_SHA: ${{ needs.identity.outputs.build_workflow_sha }}
       BUILD_ATTEMPT: ${{ needs.identity.outputs.build_attempt }}
       ARTIFACT_ID: ${{ fromJSON(needs.identity.outputs.artifacts)[matrix.artifact] }}
@@ -211,7 +245,7 @@ jobs:
         with:
           artifact-ids: ${{ fromJSON(needs.identity.outputs.artifacts)[matrix.artifact] }}
           path: packages
-          run-id: ${{ inputs.build_run_id }}
+          run-id: ${{ needs.identity.outputs.build_run_id }}
           github-token: ${{ github.token }}
       - name: Select exactly one original package
         id: package
@@ -307,19 +341,48 @@ jobs:
     needs: [identity, native]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
+    outputs:
+      assets: ${{ steps.receipts.outputs.assets }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: version-e2e-*
           path: receipts
-      - env:
+      - id: receipts
+        env:
           VERIFY_VERSION: ${{ needs.identity.outputs.version }}
           VERIFY_RC_VERSION: ${{ needs.identity.outputs.rc_version }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ needs.identity.outputs.source_sha }}
+          BUILD_RUN_ID: ${{ needs.identity.outputs.build_run_id }}
+          RELEASE_TAG: ${{ needs.identity.outputs.release_tag }}
           BUILD_WORKFLOW_SHA: ${{ needs.identity.outputs.build_workflow_sha }}
           BUILD_ATTEMPT: ${{ needs.identity.outputs.build_attempt }}
           ARTIFACTS: ${{ needs.identity.outputs.artifacts }}
         run: python3 scripts/desktop_version_receipts.py receipts
+
+  publish-rc:
+    needs: [identity, accepted]
+    # Use the tag producer's group so it cannot upload while the draft becomes public.
+    concurrency:
+      group: release-desktop-refs/tags/${{ needs.identity.outputs.release_tag }}
+      cancel-in-progress: false
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.ref == 'refs/heads/main' &&
+      needs.identity.outputs.rc_version != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the accepted RC on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.identity.outputs.release_tag }}
+          ACCEPTED_ASSETS: ${{ needs.accepted.outputs.assets }}
+        run: python3 scripts/publish_desktop_rc.py
