@@ -36,6 +36,8 @@
 # First-time setup: see docs/SETUP.md.
 
 name: release-desktop
+# A nightly is named so a release can find it (yield-nightly, below).
+run-name: ${{ inputs.tag == 'nightly' && 'release-desktop nightly' || format('release-desktop {0}', inputs.tag || github.ref_name) }}
 
 on:
   workflow_dispatch:
@@ -190,7 +192,40 @@ jobs:
           RUNNER_INVENTORY_TOKEN: ${{ steps.inventory-token.outputs.token }}
         run: node scripts/select-windows-runner.mjs
 
-  # nowledge-co/mem#7108 P5: the self-hosted Mac mini (M4) builds both macOS
+  # A release never queues behind a nightly on the one Mac mini: on 0.10.138-rc1
+  # a nightly dispatched minutes earlier held it for two hours. A release cancels
+  # every nightly still queued or running before its macOS legs ask for the
+  # runner; the nightly's next poll builds again later. Best effort: a failure
+  # here is said in the summary and never stops the release.
+  # The job always runs (so the macOS legs that need it never skip); its step
+  # acts only for a release.
+  yield-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel nightly runs holding the macOS runner
+        if: ${{ inputs.windows_only != true && inputs.tag != 'nightly' && inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release-desktop.yml --limit 50 \
+            --json databaseId,displayTitle,status \
+            --jq '.[] | select(.displayTitle == "release-desktop nightly" and (.status | IN("queued","in_progress","waiting","pending","requested"))) | .databaseId')"
+          if [[ -z "$ids" ]]; then
+            echo "No nightly in flight." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for id in $ids; do
+            [[ "$id" == "$GITHUB_RUN_ID" ]] && continue
+            gh run cancel "$id" -R "$GITHUB_REPOSITORY"
+            echo "Cancelled nightly run $id so this release has the Mac mini." >> "$GITHUB_STEP_SUMMARY"
+          done
+
+
   # legs, arm64 natively and x86_64 cross-compiled from Apple Silicon; it was
   # about three times faster than macos-15 / macos-15-intel. Unlike Windows,
   # releases use it too. An offline mini, a missing inventory credential, or
@@ -498,7 +533,7 @@ jobs:
 
   build-macos-arm64:
     if: ${{ inputs.windows_only != true }}
-    needs: [meta, select-macos-runner]
+    needs: [meta, select-macos-runner, yield-nightly]
     runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.arm64) }}
     # 300, not 180: a cold-cache build (any version bump) runs close to three
     # hours. On 0.10.101-rc1 (run 38250505560) build-macos-x86_64 finished its
@@ -943,7 +978,7 @@ jobs:
 
   build-macos-x86_64:
     if: ${{ inputs.windows_only != true }}
-    needs: [meta, select-macos-runner]
+    needs: [meta, select-macos-runner, yield-nightly]
     runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.x86_64) }}
     # 300, not 180: see build-macos-arm64 (0.10.101-rc1 evidence).
     timeout-minutes: 300
