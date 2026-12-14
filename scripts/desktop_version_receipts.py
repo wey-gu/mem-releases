@@ -76,6 +76,7 @@ def accept(root, version, source_sha, build_run_id, identity):
     paths = list(root.rglob("*.json"))
     require(len(paths) == len(PLATFORMS), f"Expected six receipts, found {len(paths)}")
     seen = set()
+    accepted_assets = {}
     for path in paths:
         receipt = json.loads(path.read_text())
         platform = receipt.get("platform")
@@ -87,7 +88,8 @@ def accept(root, version, source_sha, build_run_id, identity):
             require(receipt.get(name) == identity[name], f"{name} mismatch: {path}")
         require(receipt.get("artifact_id") == identity["artifacts"][PLATFORM_ARTIFACTS[platform]],
                 f"Artifact identity mismatch: {path}")
-        require(re.fullmatch(r"[0-9a-f]{64}", receipt.get("package_sha256", "")) is not None,
+        digest = receipt.get("package_sha256", "")
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) is not None,
                 f"Missing package digest: {path}")
         require(receipt.get("app_output") == f"Nowledge Mem {version} ({platform})", f"App mismatch: {path}")
         require(receipt.get("build_release_output") == (f"Nowledge Mem {expected_rc} ({platform})" if expected_rc else None),
@@ -102,13 +104,20 @@ def accept(root, version, source_sha, build_run_id, identity):
         require(receipt.get("health_details", {}).get("build_sha") == source_sha, f"Runtime SHA mismatch: {path}")
         require(runtime_is_ready(receipt.get("health_details", {})), f"Backend is not ready: {path}")
         require(receipt.get("cli_output") == f"nmem {version}", f"CLI mismatch: {path}")
+        name = Path(receipt.get("package", "").replace("\\", "/")).name.replace(" ", ".")
+        require(name and name not in accepted_assets, f"Missing or duplicate package name: {path}")
+        accepted_assets[name] = f"sha256:{digest}"
         seen.add(platform)
     require(seen == set(PLATFORMS), "Incomplete packaging coverage")
-    return seen
+    return accepted_assets
 
 
 if __name__ == "__main__":
     identity = {"release_tag": os.environ["RELEASE_TAG"], "build_workflow_sha": os.environ["BUILD_WORKFLOW_SHA"],
                 "build_attempt": os.environ["BUILD_ATTEMPT"], "artifacts": json.loads(os.environ["ARTIFACTS"])}
-    accept(Path(sys.argv[1]), os.environ["VERIFY_VERSION"], os.environ["SOURCE_SHA"], os.environ["BUILD_RUN_ID"], identity)
+    assets = accept(Path(sys.argv[1]), os.environ["VERIFY_VERSION"], os.environ["SOURCE_SHA"],
+                    os.environ["BUILD_RUN_ID"], identity)
+    if output_path := os.environ.get("GITHUB_OUTPUT"):
+        with open(output_path, "a") as output:
+            print(f"assets={json.dumps(assets, separators=(',', ':'))}", file=output)
     print("PASS: 6/6 packaged Desktop version receipts")
