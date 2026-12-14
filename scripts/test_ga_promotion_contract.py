@@ -764,7 +764,7 @@ class GAPromotionContractTest(unittest.TestCase):
         self.assertEqual(run.strip(), "node scripts/select-macos-runner.mjs")
         for job, output in (("build-macos-arm64", "arm64"), ("build-macos-x86_64", "x86_64")):
             with self.subTest(job=job):
-                self.assertEqual(jobs[job]["needs"], ["meta", "select-macos-runner"])
+                self.assertEqual(jobs[job]["needs"], ["meta", "select-macos-runner", "yield-nightly"])
                 self.assertEqual(jobs[job]["runs-on"],
                                  f"${{{{ fromJSON(needs.select-macos-runner.outputs.{output}) }}}}")
                 steps = jobs[job]["steps"]
@@ -1563,8 +1563,8 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
                     self.assertTrue(github_expr(self.jobs[job].get("if", "true"), context),
                                     "Default platform builds run without windows_only")
                     expected_needs = {"build-windows": ["meta", "select-windows-runner"],
-                                      "build-macos-arm64": ["meta", "select-macos-runner"],
-                                      "build-macos-x86_64": ["meta", "select-macos-runner"]}.get(job, "meta")
+                                      "build-macos-arm64": ["meta", "select-macos-runner", "yield-nightly"],
+                                      "build-macos-x86_64": ["meta", "select-macos-runner", "yield-nightly"]}.get(job, "meta")
                     self.assertEqual(self.jobs[job]["needs"], expected_needs)
                     uploads = [s for s in self.jobs[job]["steps"]
                                if str(s.get("uses", "")).startswith("actions/upload-artifact")
@@ -2163,3 +2163,18 @@ class PdfiumCacheAuthorityTest(unittest.TestCase):
         self.assertIn("cargo clean -p liteparse-pdfium-sys", repair["run"])
         self.assertNotIn("PDFIUM_LIB_PATH=", repair["run"],
                          "A cache scan cannot certify the library used by this source build")
+
+
+class YieldNightlyContractTest(unittest.TestCase):
+    """A release cancels a nightly holding the Mac mini; the job always runs so nothing skips."""
+
+    def test_release_yields_the_mac_mini(self):
+        import yaml
+        wf = yaml.safe_load((ROOT / ".github/workflows/release-desktop.yml").read_text())
+        job = wf["jobs"]["yield-nightly"]
+        self.assertNotIn("if", job)
+        step = job["steps"][0]
+        self.assertIn("inputs.tag != 'nightly'", step["if"])
+        self.assertTrue(step["continue-on-error"])
+        self.assertIn("release-desktop nightly", step["run"])
+        self.assertIn("release-desktop nightly", wf["run-name"])
