@@ -59,6 +59,7 @@ async function readOperatorToken(env) {
 
 export async function handleOperatorRequest(request, env, fetcher = fetch) {
   let stage = 'request';
+  let upstreamStatus;
   try {
     const url = new URL(request.url);
     if (request.method !== 'POST' || url.pathname !== '/invoke') {
@@ -87,8 +88,9 @@ export async function handleOperatorRequest(request, env, fetcher = fetch) {
       },
       ...(read ? {} : { body: JSON.stringify(operation) }),
     });
+    upstreamStatus = response.status;
     if (response.status >= 300 && response.status < 400) {
-      return json({ error_code: 'operator_upstream_redirect' }, 502);
+      return json({ error_code: 'operator_upstream_redirect', upstream_http_status: upstreamStatus }, 502);
     }
     stage = 'upstream_response';
     const result = await response.json();
@@ -104,7 +106,7 @@ export async function handleOperatorRequest(request, env, fetcher = fetch) {
       upstream_response: 'operator_upstream_response_invalid',
     }[stage];
     console.error(JSON.stringify({ event: 'desktop_update_operator_failure', stage, error_code: errorCode }));
-    return json({ error_code: errorCode }, stage === 'request' ? 400 : 503);
+    return json({ error_code: errorCode, upstream_http_status: upstreamStatus }, stage === 'request' ? 400 : 503);
   }
 }
 
