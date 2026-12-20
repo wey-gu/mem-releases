@@ -10,6 +10,8 @@ const PLATFORMS = {
   'linux-rpm': 'x86_64-unknown-linux-gnu',
 };
 
+export const desktopPlatforms = Object.freeze(Object.keys(PLATFORMS));
+
 function requireCondition(ok, message) {
   if (!ok) throw new Error(message);
 }
