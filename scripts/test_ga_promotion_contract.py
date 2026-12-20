@@ -134,7 +134,7 @@ class GAPromotionContractTest(unittest.TestCase):
             self.assertEqual(len(powershell_calls), expected_powershell, name)
             for args in bash_calls:
                 with self.subTest(workflow=name, args=args):
-                    self.assertNotIn("--bazel-hawdb-server", args, "Production cannot build the Nightly server")
+                    self.assertNotIn("--bazel-hawdb-server", args, "Production cannot unconditionally pass --bazel-hawdb-server")
                     # The macOS x86_64 leg drops the Bazel public binaries only
                     # when cross-compiled on Apple Silicon (the script refuses
                     # them for a non-native target); see the x86_64 test below.
@@ -151,6 +151,24 @@ class GAPromotionContractTest(unittest.TestCase):
                     self.assertEqual(sum(arg.lower() == "-channel" or arg.lower().startswith("-channel:")
                                          for arg in args), 1, "Production channel must be unique")
                     self.assertEqual(args[args.index("-Channel") + 1], "production")
+
+    def test_bazel_hawdb_server_is_scoped_to_bench_and_nightly_native_cpu(self):
+        bench = workflow_text("macos-self-hosted-bench.yml")
+        self.assertIn('"mini-arm64-bazel-server"', bench)
+        self.assertIn('"intel-x86_64-bazel-server"', bench)
+        self.assertIn('"bundle_flags": "--bazel-public-binaries --bazel-hawdb-server"', bench)
+        self.assertIn('[[ "$minos" == "12.0" ]]', bench)
+
+        release = workflow_text("release-desktop.yml")
+        guard = 'if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q \'release-macos-server\' scripts/build-rust-bundle.sh; then'
+        for job in ("build-macos-arm64", "build-linux-deb-appimage"):
+            section = job_section(release, job)
+            self.assertIn(guard, section, f"{job} must gate --bazel-hawdb-server to nightlies with release-macos-server support")
+            self.assertIn('bazel_server_flag="--bazel-hawdb-server"', section)
+            self.assertIn('${bazel_server_flag:+"$bazel_server_flag"}', section)
+        for job in ("build-macos-x86_64", "build-linux-vulkan", "build-windows", "build-windows-vulkan"):
+            section = job_section(release, job)
+            self.assertNotIn("--bazel-hawdb-server", section, f"{job} must not enable --bazel-hawdb-server")
 
     def test_bundle_arguments_admitted_by_recorded_product_source(self):
         source_root = os.environ.get("NMEM_RELEASE_SOURCE_ROOT")

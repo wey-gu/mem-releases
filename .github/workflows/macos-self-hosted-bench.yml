@@ -27,7 +27,7 @@ on:
         required: true
         default: main
       legs:
-        description: "Comma-separated legs: mini-arm64, mini-x86_64 (cross), intel-x86_64 (native, MacBook Pro i5)"
+        description: "Comma-separated legs: mini-arm64, mini-arm64-bazel-server, mini-x86_64 (cross), intel-x86_64 (native), intel-x86_64-bazel-server"
         required: true
         default: "mini-arm64,mini-x86_64"
       use_sccache:
@@ -66,11 +66,17 @@ jobs:
           known = {
               "mini-arm64": {"leg": "mini-arm64", "runner": "mac-mini-m4", "arch": "arm64",
                              "target": "aarch64-apple-darwin", "bundle_flags": "--bazel-public-binaries"},
+              "mini-arm64-bazel-server": {"leg": "mini-arm64-bazel-server", "runner": "mac-mini-m4", "arch": "arm64",
+                                          "target": "aarch64-apple-darwin",
+                                          "bundle_flags": "--bazel-public-binaries --bazel-hawdb-server"},
               # build-rust-bundle.sh allows the Bazel public binaries only for the host target.
               "mini-x86_64": {"leg": "mini-x86_64", "runner": "mac-mini-m4", "arch": "x86_64",
                               "target": "x86_64-apple-darwin", "bundle_flags": ""},
               "intel-x86_64": {"leg": "intel-x86_64", "runner": "macbook-intel", "arch": "x86_64",
                                "target": "x86_64-apple-darwin", "bundle_flags": "--bazel-public-binaries"},
+              "intel-x86_64-bazel-server": {"leg": "intel-x86_64-bazel-server", "runner": "macbook-intel", "arch": "x86_64",
+                                            "target": "x86_64-apple-darwin",
+                                            "bundle_flags": "--bazel-public-binaries --bazel-hawdb-server"},
           }
           legs = [l.strip() for l in os.environ["LEGS"].split(",") if l.strip()]
           unknown = [l for l in legs if l not in known]
@@ -221,16 +227,24 @@ jobs:
             echo "$bin: $archs"
             [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, expected $ARCH"; exit 1; }
           done
-          otool -l rust-backend/nmem-server | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print "minos", $2; exit}'
+          minos="$(otool -l rust-backend/nmem-server | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
+          echo "minos $minos"
+          [[ "$minos" == "12.0" ]] || { echo "::error::nmem-server minos is $minos, expected 12.0"; exit 1; }
           if [[ "$ARCH" == x86_64 ]]; then
             # Rosetta runs the cross-compiled server: a real start, not just a header check.
             arch -x86_64 rust-backend/nmem-server --version
+          else
+            rust-backend/nmem-server --version
           fi
+          SERVER_SIZE="$(du -h rust-backend/nmem-server | cut -f1)"
+          DMG_SIZE="$(du -h "$DMG" | cut -f1)"
           if command -v sccache >/dev/null && [[ -n "${RUSTC_WRAPPER:-}" ]]; then sccache --show-stats || true; fi
           {
             echo "### ${{ matrix.leg }} (${{ matrix.runner }})"
-            echo "| step | minutes |"
+            echo "| step | value |"
             echo "|---|---|"
-            echo "| build-rust-bundle.sh | $(( BUNDLE_SECONDS / 60 )) |"
-            echo "| build-macos.sh (unsigned) | $(( APP_SECONDS / 60 )) |"
+            echo "| build-rust-bundle.sh | $(( BUNDLE_SECONDS / 60 )) min |"
+            echo "| build-macos.sh (unsigned) | $(( APP_SECONDS / 60 )) min |"
+            echo "| nmem-server size | $SERVER_SIZE (minos $minos) |"
+            echo "| DMG size | $DMG_SIZE |"
           } >> "$GITHUB_STEP_SUMMARY"
