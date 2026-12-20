@@ -4,6 +4,9 @@ This is the standard path for a desktop or multi-surface App release. Its
 purpose is to make the release candidate a fixed, reviewable source range
 instead of a moving view of `main`.
 
+For Desktop Nightly, use the [Nightly release prompt](docs/NIGHTLY_RELEASE_PROMPT.md).
+Keep its publication separate from the RC and GA steps below.
+
 ## Invariants
 
 - Every RC and GA source must be an exact already-merged main commit, recorded

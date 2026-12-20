@@ -9,3 +9,6 @@ and changelog standard.
 Use the [resumable local release driver](docs/release-driver.md) to prepare,
 run and inspect a reviewed helper plan from one location, without repeating
 successful or uncertain release actions.
+
+Use the [Desktop Nightly release prompt](docs/NIGHTLY_RELEASE_PROMPT.md)
+for preflight, one authorized publication or resuming an interrupted run.
