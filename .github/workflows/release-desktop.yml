@@ -910,7 +910,14 @@ jobs:
           unset APPLE_CERTIFICATE
           unset APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries
+          # Qualify --bazel-hawdb-server on nightlies once the source checkout
+          # carries the macOS release-parity profile (size opt + minos + dSYM);
+          # RC and GA releases stay on Cargo until qualification completes.
+          bazel_server_flag=""
+          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
+            bazel_server_flag="--bazel-hawdb-server"
+          fi
+          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
           ./scripts/build-macos.sh --arch arm64 --skip-python
 
       - name: Locate + rename DMG
@@ -1802,7 +1809,16 @@ jobs:
 
       - name: Build Rust backend bundle (Linux x86_64)
         working-directory: nowledge-graph
-        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries
+        run: |
+          set -euo pipefail
+          # Qualify --bazel-hawdb-server on nightlies once the source checkout
+          # carries the unified Bazel server release-parity profile; RC and GA
+          # releases stay on Cargo until qualification completes.
+          bazel_server_flag=""
+          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
+            bazel_server_flag="--bazel-hawdb-server"
+          fi
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
 
       - name: Build .deb + .AppImage (Tauri native)
         working-directory: nowledge-graph
