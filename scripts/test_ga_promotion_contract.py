@@ -2209,4 +2209,5 @@ class SelfHostedMacWorkspaceWriteTest(unittest.TestCase):
                 self.assertEqual(first["name"], "Restore owner write on the self-hosted workspace")
                 self.assertEqual(first["if"], "runner.environment == 'self-hosted'")
                 self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', first["run"])
+                self.assertIn("-name 'nmem-release-smoke.*' -mmin +60", first["run"])
                 self.assertTrue(str(jobs[job]["steps"][1].get("uses", "")).startswith("actions/checkout"))
