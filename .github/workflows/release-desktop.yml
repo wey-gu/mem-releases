@@ -565,6 +565,19 @@ jobs:
       # self-hosted Mac mini keeps the script default (overlapped).
       NMEM_DESKTOP_PARALLEL_CLI: ${{ needs.select-macos-runner.outputs.self_hosted == 'true' && 'auto' || '0' }}
     steps:
+      # A reused self-hosted Mac keeps the previous job's workspace. If a
+      # build left read-only directories (Bazel/Cargo outputs copied with their
+      # modes, nowledge-co/mem#14981), checkout's clean fails with EACCES and
+      # every later job fails. Restore owner write first; hosted runners start
+      # empty and skip this.
+      - &restore_self_hosted_workspace_write
+        name: Restore owner write on the self-hosted workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [[ -d "$GITHUB_WORKSPACE" ]]; then
+            chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
+          fi
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
@@ -1001,6 +1014,7 @@ jobs:
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
+      - *restore_self_hosted_workspace_write
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
