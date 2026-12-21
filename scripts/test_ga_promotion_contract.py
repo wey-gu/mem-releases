@@ -2211,3 +2211,12 @@ class SelfHostedMacWorkspaceWriteTest(unittest.TestCase):
                 self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', first["run"])
                 self.assertIn("-name 'nmem-release-smoke.*' -mmin +60", first["run"])
                 self.assertTrue(str(jobs[job]["steps"][1].get("uses", "")).startswith("actions/checkout"))
+
+    def test_macos_bench_restores_workspace_write_before_checkout(self):
+        import yaml
+        bench = yaml.safe_load(workflow_text("macos-self-hosted-bench.yml"))
+        steps = bench["jobs"]["build"]["steps"]
+        self.assertEqual(steps[0]["name"], "Restore owner write on the self-hosted workspace")
+        self.assertEqual(steps[0]["if"], "runner.environment == 'self-hosted'")
+        self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', steps[0]["run"])
+        self.assertTrue(str(steps[1].get("uses", "")).startswith("actions/checkout"))
