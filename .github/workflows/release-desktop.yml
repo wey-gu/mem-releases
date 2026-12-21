@@ -578,6 +578,12 @@ jobs:
           if [[ -d "$GITHUB_WORKSPACE" ]]; then
             chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
           fi
+          # scripts/release-smoke-core.sh keeps its work dir (about 1.4 GB)
+          # for diagnosis. Hosted runners are discarded; this one is not, and
+          # 11 leftovers filled 15 GB. Remove ones older than an hour, never
+          # a concurrent job's live directory.
+          find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'nmem-release-smoke.*' -mmin +60 \
+            -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
