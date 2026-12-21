@@ -97,6 +97,14 @@ jobs:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
     steps:
+      - name: Restore owner write on the self-hosted workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [[ -d "$GITHUB_WORKSPACE" ]]; then
+            chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
+          fi
+
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
