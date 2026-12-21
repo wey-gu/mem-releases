@@ -2196,3 +2196,17 @@ class YieldNightlyContractTest(unittest.TestCase):
         self.assertTrue(step["continue-on-error"])
         self.assertIn("release-desktop nightly", step["run"])
         self.assertIn("release-desktop nightly", wf["run-name"])
+
+
+class SelfHostedMacWorkspaceWriteTest(unittest.TestCase):
+    def test_macos_jobs_restore_workspace_write_before_checkout(self):
+        # nowledge-co/mem#14981: a read-only directory left by a previous job
+        # made checkout's clean fail with EACCES on the reused Mac mini.
+        jobs = load_release_desktop()["jobs"]
+        for job in ("build-macos-arm64", "build-macos-x86_64"):
+            with self.subTest(job=job):
+                first = jobs[job]["steps"][0]
+                self.assertEqual(first["name"], "Restore owner write on the self-hosted workspace")
+                self.assertEqual(first["if"], "runner.environment == 'self-hosted'")
+                self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', first["run"])
+                self.assertTrue(str(jobs[job]["steps"][1].get("uses", "")).startswith("actions/checkout"))
