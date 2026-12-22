@@ -72,6 +72,37 @@ test('the operator CLI keeps full preview state in its local output file only', 
   }
 });
 
+test('the runner reports transport, response, and Backbone failures without raw data', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-operator-errors-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const cases = [
+    ["throw new TypeError('private-value', { cause: { code: 'ECONNRESET' } })",
+      { stage: 'runner_to_operator_transport', error_code: 'ECONNRESET' }],
+    ["return new Response('private-value', { status: 503 })",
+      { stage: 'runner_to_operator_response', http_status: 503, error_code: 'operator_response_invalid' }],
+    ["return new Response(null, { status: 302, headers: { Location: 'https://private-value.invalid/' } })",
+      { stage: 'runner_to_operator_response', http_status: 302, error_code: 'operator_redirect' }],
+    ["return Response.json({ error_code: 'operator_upstream_response_invalid', upstream_http_status: 502, detail: 'private-value' }, { status: 503 })",
+      { http_status: 503, error_code: 'operator_upstream_response_invalid', upstream_http_status: 502 }],
+    ["return Response.json({ error_code: 'operator_credential_store_unavailable', detail: 'private-value' }, { status: 503 })",
+      { http_status: 503, error_code: 'operator_credential_store_unavailable' }],
+  ];
+  for (const [setup, expected] of cases) {
+    const run = spawnSync(process.execPath, [
+      '--import', 'data:text/javascript,' + encodeURIComponent('globalThis.fetch = async () => { ' + setup + ' }'),
+      fileURLToPath(new URL('./invoke-desktop-update-operator.mjs', import.meta.url)),
+      '--output', join(dir, 'receipt.json'),
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, DESKTOP_UPDATE_OPERATOR_URL: 'https://operator.invalid/invoke',
+        DESKTOP_UPDATE_INVOCATION_NONCE: 'private-value' },
+    });
+    assert.equal(run.status, 1);
+    assert.doesNotMatch(run.stdout + run.stderr, /private-value/);
+    assert.deepEqual(JSON.parse(run.stdout || run.stderr), { ok: false, ...expected });
+  }
+});
+
 test('uses manual redirects supported by the deployed runtime and rejects redirects', async () => {
   let calls = 0;
   const fetcher = async (url, init) => {
@@ -83,6 +114,23 @@ test('uses manual redirects supported by the deployed runtime and rejects redire
   assert.equal(response.status, 502);
   assert.equal((await response.json()).error_code, 'operator_upstream_redirect');
   assert.equal(calls, 1);
+});
+
+test('classifies failures without exposing credentials or upstream text', async () => {
+  const failures = [
+    [request(), { ...baseEnv, DESKTOP_UPDATE_OPERATOR_TOKENS_STORE: { get: async () => { throw new Error(token); } } }, fetch, 'operator_credential_store_unavailable', 503],
+    [request(), baseEnv, async () => { throw new Error(token); }, 'operator_upstream_transport_failed', 503],
+    [request(), baseEnv, async () => new Response(token, { status: 502 }), 'operator_upstream_response_invalid', 503],
+    [request({ action: 'invalid' }), baseEnv, fetch, 'operator_request_invalid', 400],
+  ];
+  for (const [req, env, fetcher, code, status] of failures) {
+    const response = await handleOperatorRequest(req, env, fetcher);
+    assert.equal(response.status, status);
+    const body = await response.text();
+    assert.equal(JSON.parse(body).error_code, code);
+    if (code === 'operator_upstream_response_invalid') assert.equal(JSON.parse(body).upstream_http_status, 502);
+    assert.ok(!body.includes(token));
+  }
 });
 
 test('fails closed for a bad nonce or mismatched receipt actor', async () => {

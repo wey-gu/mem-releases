@@ -134,7 +134,7 @@ class GAPromotionContractTest(unittest.TestCase):
             self.assertEqual(len(powershell_calls), expected_powershell, name)
             for args in bash_calls:
                 with self.subTest(workflow=name, args=args):
-                    self.assertNotIn("--bazel-hawdb-server", args, "Production cannot build the Nightly server")
+                    self.assertNotIn("--bazel-hawdb-server", args, "Production cannot unconditionally pass --bazel-hawdb-server")
                     # The macOS x86_64 leg drops the Bazel public binaries only
                     # when cross-compiled on Apple Silicon (the script refuses
                     # them for a non-native target); see the x86_64 test below.
@@ -151,6 +151,24 @@ class GAPromotionContractTest(unittest.TestCase):
                     self.assertEqual(sum(arg.lower() == "-channel" or arg.lower().startswith("-channel:")
                                          for arg in args), 1, "Production channel must be unique")
                     self.assertEqual(args[args.index("-Channel") + 1], "production")
+
+    def test_bazel_hawdb_server_is_scoped_to_bench_and_nightly_native_cpu(self):
+        bench = workflow_text("macos-self-hosted-bench.yml")
+        self.assertIn('"mini-arm64-bazel-server"', bench)
+        self.assertIn('"intel-x86_64-bazel-server"', bench)
+        self.assertIn('"bundle_flags": "--bazel-public-binaries --bazel-hawdb-server"', bench)
+        self.assertIn('[[ "$minos" == "12.0" ]]', bench)
+
+        release = workflow_text("release-desktop.yml")
+        guard = 'if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q \'release-macos-server\' scripts/build-rust-bundle.sh; then'
+        for job in ("build-macos-arm64", "build-linux-deb-appimage"):
+            section = job_section(release, job)
+            self.assertIn(guard, section, f"{job} must gate --bazel-hawdb-server to nightlies with release-macos-server support")
+            self.assertIn('bazel_server_flag="--bazel-hawdb-server"', section)
+            self.assertIn('${bazel_server_flag:+"$bazel_server_flag"}', section)
+        for job in ("build-macos-x86_64", "build-linux-vulkan", "build-windows", "build-windows-vulkan"):
+            section = job_section(release, job)
+            self.assertNotIn("--bazel-hawdb-server", section, f"{job} must not enable --bazel-hawdb-server")
 
     def test_bundle_arguments_admitted_by_recorded_product_source(self):
         source_root = os.environ.get("NMEM_RELEASE_SOURCE_ROOT")
@@ -219,11 +237,15 @@ class GAPromotionContractTest(unittest.TestCase):
                 "registry-twice": (f'[[package]]\nname = "hawdb"\nversion = "0.8.0"\n{crates_io}\n'
                                    f'[[package]]\nname = "hawdb"\nversion = "0.7.0"\n{crates_io}\n'),
                 "git-source": '[[package]]\nname = "hawdb"\nversion = "0.8.0"\nsource = "git+https://example.invalid/hawdb"\n',
+                "archive": ('[[package]]\nname = "hawdb"\nversion = "0.8.0"\n'
+                            f'source = "git+https://github.com/nowledge-co/hawdb.git?rev={expected_sha}#{expected_sha}"\n'),
                 "other-only": f'[[package]]\nname = "hawdb-adapter"\nversion = "0.8.0"\n{crates_io}\n',
             }
             cases = ((True, "gitlink"), (False, "missing"), (True, "blob"), (True, "missing"),
                      (True, "registry"), (True, "registry-twice"), (True, "git-source"),
                      (True, "other-only"))
+            if name == "release-desktop.yml":
+                cases += ((True, "archive"),)
             for has_contract, entry_kind in cases:
                 with (
                     self.subTest(workflow=name, has_contract=has_contract, entry_kind=entry_kind),
@@ -255,13 +277,22 @@ class GAPromotionContractTest(unittest.TestCase):
                     git("-c", "user.name=Release Contract", "-c", "user.email=release-contract@example.invalid",
                         "commit", "--no-gpg-sign", "-qm", "Record candidate dependency")
                     output = root / "github-output"
-                    result = subprocess.run(["bash", "-c", script], cwd=root, check=False,
+                    if name == "release-desktop.yml":
+                        self.assertIn("TOOLS_SHA: ${{ github.sha }}", resolver)
+                        self.assertIn("scripts/resolve-desktop-dependency.sh?ref=$TOOLS_SHA", script)
+                        candidate = git("rev-parse", "HEAD").stdout.strip()
+                        command = ["bash", str(ROOT / "scripts" / "resolve-desktop-dependency.sh"),
+                                   str(root), candidate]
+                    else:
+                        command = ["bash", "-c", script]
+                    result = subprocess.run(command, cwd=root, check=False,
                                             env={**git_env, "GITHUB_OUTPUT": str(output)},
                                             capture_output=True, text=True)
                     expected = {
                         "gitlink": f"mode=gitlink\nsha={expected_sha}\n",
                         # nowledge-co/mem#7222: crates.io HawDB, no checkout.
                         "registry": "mode=registry\n",
+                        "archive": f"mode=archive\nhawdb_rev={expected_sha}\n",
                     }
                     if has_contract and entry_kind not in expected:
                         self.assertNotEqual(
@@ -272,6 +303,76 @@ class GAPromotionContractTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(output.read_text() if output.exists() else "",
                                          expected[entry_kind] if has_contract else "")
+
+    def test_desktop_preflight_checks_the_tools_commit_the_rc_will_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "mem"
+            tools = root / "release-tools"
+            source.mkdir()
+            tools.mkdir()
+            env = {
+                **os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "Release Contract", "GIT_AUTHOR_EMAIL": "author@example.invalid",
+                "GIT_COMMITTER_NAME": "Release Contract", "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+            }
+
+            def git(repo, *args):
+                return subprocess.run(["git", "-C", str(repo), *args], env=env, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            def commit(repo):
+                git(repo, "add", ".")
+                git(repo, "commit", "--no-gpg-sign", "-qm", "fixture snapshot")
+                return git(repo, "rev-parse", "HEAD")
+
+            git(source, "init", "-q")
+            bundle = source / "nowledge-graph/scripts/build-rust-bundle.sh"
+            bundle.parent.mkdir(parents=True)
+            bundle.write_text("--init-desktop-https\n")
+            lock = source / "nmem-rs/Cargo.lock"
+            lock.parent.mkdir()
+            dependency = "080bf3713c696a80f8958345551b9cdec5fba825"
+            lock.write_text(f'[[package]]\nname = "hawdb"\nversion = "0.8.0"\n'
+                            f'source = "git+https://github.com/nowledge-co/hawdb.git?rev={dependency}#{dependency}"\n')
+            release_sha = commit(source)
+            lock.write_text('[[package]]\nname = "hawdb"\nversion = "0.8.0"\nsource = "invalid"\n')
+            unrelated_head = commit(source)
+
+            git(tools, "init", "-q")
+            scripts = tools / "scripts"
+            scripts.mkdir()
+            resolver = scripts / "resolve-desktop-dependency.sh"
+            resolver.write_text("exit 1\n")
+            rejected_tools = commit(tools)
+            git(tools, "tag", "release-tools/rejected", rejected_tools)
+            resolver.write_text((ROOT / "scripts/resolve-desktop-dependency.sh").read_text())
+            accepted_tools = commit(tools)
+            git(tools, "tag", "v0.10.135-rc2", accepted_tools)
+            git(tools, "update-ref", "refs/remotes/origin/main", accepted_tools)
+            wrapper = scripts / "preflight-desktop-dependency.sh"
+            wrapper.write_text((ROOT / "scripts/preflight-desktop-dependency.sh").read_text())
+            workflow_output = root / "github-output"
+
+            def preflight(ref, sha=release_sha):
+                return subprocess.run(["bash", str(wrapper), str(source), ref, sha], check=False,
+                                      capture_output=True, text=True,
+                                      env={**env, "GITHUB_OUTPUT": str(workflow_output)})
+
+            for ref in (accepted_tools, "refs/tags/v0.10.135-rc2"):
+                with self.subTest(ref=ref):
+                    result = preflight(ref)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(accepted_tools, result.stderr)
+                    self.assertEqual(result.stdout, f"mode=archive\nhawdb_rev={dependency}\n")
+            old = preflight("release-tools/rejected")
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn(rejected_tools, old.stderr)
+            self.assertIn(f"Tools commit {accepted_tools} accepts this source", old.stderr)
+            self.assertEqual(old.stdout, "")
+            self.assertNotEqual(preflight(accepted_tools, unrelated_head).returncode, 0)
+            self.assertEqual(preflight("main").returncode, 2)
+            self.assertFalse(workflow_output.exists())
 
     def test_build_initialization_uses_source_contract_before_cargo_and_propagates_failure(self):
         workflow = (ROOT / ".github" / "workflows" / "release-desktop.yml").read_text()
@@ -681,7 +782,7 @@ class GAPromotionContractTest(unittest.TestCase):
         self.assertEqual(run.strip(), "node scripts/select-macos-runner.mjs")
         for job, output in (("build-macos-arm64", "arm64"), ("build-macos-x86_64", "x86_64")):
             with self.subTest(job=job):
-                self.assertEqual(jobs[job]["needs"], ["meta", "select-macos-runner"])
+                self.assertEqual(jobs[job]["needs"], ["meta", "select-macos-runner", "yield-nightly"])
                 self.assertEqual(jobs[job]["runs-on"],
                                  f"${{{{ fromJSON(needs.select-macos-runner.outputs.{output}) }}}}")
                 steps = jobs[job]["steps"]
@@ -1480,8 +1581,8 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
                     self.assertTrue(github_expr(self.jobs[job].get("if", "true"), context),
                                     "Default platform builds run without windows_only")
                     expected_needs = {"build-windows": ["meta", "select-windows-runner"],
-                                      "build-macos-arm64": ["meta", "select-macos-runner"],
-                                      "build-macos-x86_64": ["meta", "select-macos-runner"]}.get(job, "meta")
+                                      "build-macos-arm64": ["meta", "select-macos-runner", "yield-nightly"],
+                                      "build-macos-x86_64": ["meta", "select-macos-runner", "yield-nightly"]}.get(job, "meta")
                     self.assertEqual(self.jobs[job]["needs"], expected_needs)
                     uploads = [s for s in self.jobs[job]["steps"]
                                if str(s.get("uses", "")).startswith("actions/upload-artifact")
@@ -2080,3 +2181,69 @@ class PdfiumCacheAuthorityTest(unittest.TestCase):
         self.assertIn("cargo clean -p liteparse-pdfium-sys", repair["run"])
         self.assertNotIn("PDFIUM_LIB_PATH=", repair["run"],
                          "A cache scan cannot certify the library used by this source build")
+
+
+class YieldNightlyContractTest(unittest.TestCase):
+    """A release cancels a nightly holding the Mac mini; the job always runs so nothing skips."""
+
+    def test_release_yields_the_mac_mini(self):
+        import yaml
+        wf = yaml.safe_load((ROOT / ".github/workflows/release-desktop.yml").read_text())
+        job = wf["jobs"]["yield-nightly"]
+        self.assertNotIn("if", job)
+        step = job["steps"][0]
+        self.assertIn("inputs.tag != 'nightly'", step["if"])
+        self.assertTrue(step["continue-on-error"])
+        self.assertIn("release-desktop nightly", step["run"])
+        self.assertIn("release-desktop nightly", wf["run-name"])
+
+
+class SelfHostedMacWorkspaceWriteTest(unittest.TestCase):
+    def test_macos_jobs_restore_workspace_write_before_checkout(self):
+        # nowledge-co/mem#14981: a read-only directory left by a previous job
+        # made checkout's clean fail with EACCES on the reused Mac mini.
+        jobs = load_release_desktop()["jobs"]
+        for job in ("build-macos-arm64", "build-macos-x86_64"):
+            with self.subTest(job=job):
+                first = jobs[job]["steps"][0]
+                self.assertEqual(first["name"], "Restore owner write on the self-hosted workspace")
+                self.assertEqual(first["if"], "runner.environment == 'self-hosted'")
+                self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', first["run"])
+                self.assertIn("-name 'nmem-release-smoke.*' -mmin +60", first["run"])
+                self.assertTrue(str(jobs[job]["steps"][1].get("uses", "")).startswith("actions/checkout"))
+
+    def test_macos_bench_restores_workspace_write_before_checkout(self):
+        import yaml
+        bench = yaml.safe_load(workflow_text("macos-self-hosted-bench.yml"))
+        steps = bench["jobs"]["build"]["steps"]
+        self.assertEqual(steps[0]["name"], "Restore owner write on the self-hosted workspace")
+        self.assertEqual(steps[0]["if"], "runner.environment == 'self-hosted'")
+        self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', steps[0]["run"])
+        self.assertTrue(str(steps[1].get("uses", "")).startswith("actions/checkout"))
+
+
+class BazelRemoteCacheDisabledTest(unittest.TestCase):
+    def test_no_workflow_enables_bazel_gcs_remote_cache(self):
+        import yaml
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            with self.subTest(workflow=path.name):
+                wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+                wf_env = wf.get("env") or {}
+                self.assertFalse(wf_env.get("NMEM_BAZEL_REMOTE_CACHE"))
+                for key in wf_env:
+                    self.assertFalse(key.startswith("GCP_BAZEL_CACHE_"), f"{path.name} sets {key}")
+                for job_name, job in (wf.get("jobs") or {}).items():
+                    job_env = job.get("env") or {}
+                    self.assertFalse(job_env.get("NMEM_BAZEL_REMOTE_CACHE"), f"{path.name}:{job_name}")
+                    for key in job_env:
+                        self.assertFalse(key.startswith("GCP_BAZEL_CACHE_"), f"{path.name}:{job_name} sets {key}")
+                    for step in job.get("steps") or []:
+                        self.assertNotEqual(step.get("name"), "Authenticate Bazel remote cache")
+                        self.assertFalse(str(step.get("uses", "")).startswith("google-github-actions/auth"))
+
+    def test_bazel_workflows_drop_unused_id_token_permission(self):
+        import yaml
+        for name in ("release-desktop.yml", "macos-self-hosted-bench.yml", "test-windows-bazel.yml"):
+            with self.subTest(workflow=name):
+                wf = yaml.safe_load(workflow_text(name))
+                self.assertNotIn("id-token", wf.get("permissions") or {})

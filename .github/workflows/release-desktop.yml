@@ -36,6 +36,8 @@
 # First-time setup: see docs/SETUP.md.
 
 name: release-desktop
+# A nightly is named so a release can find it (yield-nightly, below).
+run-name: ${{ inputs.tag == 'nightly' && 'release-desktop nightly' || format('release-desktop {0}', inputs.tag || github.ref_name) }}
 
 on:
   workflow_dispatch:
@@ -131,15 +133,8 @@ concurrency:
 
 permissions:
   contents: write
-  id-token: write
   packages: read
   actions: write
-
-env:
-  NMEM_BAZEL_REMOTE_CACHE: https://storage.googleapis.com/bazel-cache-nowledge
-  GCP_BAZEL_CACHE_PROJECT_ID: ci-cd-503413
-  GCP_BAZEL_CACHE_SERVICE_ACCOUNT: github-bazel-cache@ci-cd-503413.iam.gserviceaccount.com
-  GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER: projects/789880242959/locations/global/workloadIdentityPools/github-actions/providers/nowledge-mem
 
 jobs:
   select-windows-runner:
@@ -190,7 +185,40 @@ jobs:
           RUNNER_INVENTORY_TOKEN: ${{ steps.inventory-token.outputs.token }}
         run: node scripts/select-windows-runner.mjs
 
-  # nowledge-co/mem#7108 P5: the self-hosted Mac mini (M4) builds both macOS
+  # A release never queues behind a nightly on the one Mac mini: on 0.10.138-rc1
+  # a nightly dispatched minutes earlier held it for two hours. A release cancels
+  # every nightly still queued or running before its macOS legs ask for the
+  # runner; the nightly's next poll builds again later. Best effort: a failure
+  # here is said in the summary and never stops the release.
+  # The job always runs (so the macOS legs that need it never skip); its step
+  # acts only for a release.
+  yield-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel nightly runs holding the macOS runner
+        if: ${{ inputs.windows_only != true && inputs.tag != 'nightly' && inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release-desktop.yml --limit 50 \
+            --json databaseId,displayTitle,status \
+            --jq '.[] | select(.displayTitle == "release-desktop nightly" and (.status | IN("queued","in_progress","waiting","pending","requested"))) | .databaseId')"
+          if [[ -z "$ids" ]]; then
+            echo "No nightly in flight." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for id in $ids; do
+            [[ "$id" == "$GITHUB_RUN_ID" ]] && continue
+            gh run cancel "$id" -R "$GITHUB_REPOSITORY"
+            echo "Cancelled nightly run $id so this release has the Mac mini." >> "$GITHUB_STEP_SUMMARY"
+          done
+
+
   # legs, arm64 natively and x86_64 cross-compiled from Apple Silicon; it was
   # about three times faster than macos-15 / macos-15-intel. Unlike Windows,
   # releases use it too. An offline mini, a missing inventory credential, or
@@ -498,7 +526,7 @@ jobs:
 
   build-macos-arm64:
     if: ${{ inputs.windows_only != true }}
-    needs: [meta, select-macos-runner]
+    needs: [meta, select-macos-runner, yield-nightly]
     runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.arm64) }}
     # 300, not 180: a cold-cache build (any version bump) runs close to three
     # hours. On 0.10.101-rc1 (run 38250505560) build-macos-x86_64 finished its
@@ -530,6 +558,25 @@ jobs:
       # self-hosted Mac mini keeps the script default (overlapped).
       NMEM_DESKTOP_PARALLEL_CLI: ${{ needs.select-macos-runner.outputs.self_hosted == 'true' && 'auto' || '0' }}
     steps:
+      # A reused self-hosted Mac keeps the previous job's workspace. If a
+      # build left read-only directories (Bazel/Cargo outputs copied with their
+      # modes, nowledge-co/mem#14981), checkout's clean fails with EACCES and
+      # every later job fails. Restore owner write first; hosted runners start
+      # empty and skip this.
+      - &restore_self_hosted_workspace_write
+        name: Restore owner write on the self-hosted workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [[ -d "$GITHUB_WORKSPACE" ]]; then
+            chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
+          fi
+          # scripts/release-smoke-core.sh keeps its work dir (about 1.4 GB)
+          # for diagnosis. Hosted runners are discarded; this one is not, and
+          # 11 leftovers filled 15 GB. Remove ones older than an hour, never
+          # a concurrent job's live directory.
+          find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'nmem-release-smoke.*' -mmin +60 \
+            -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
@@ -542,46 +589,17 @@ jobs:
         name: Resolve HawDB dependency
         id: desktop_dependency
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLS_REPOSITORY: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if grep -q -- '--init-desktop-https' nowledge-graph/scripts/build-rust-bundle.sh; then
-            entry="$(git ls-tree HEAD hawdb)"
-            if [[ -z "$entry" ]]; then
-              # nowledge-co/mem#7222: HawDB is a crates.io dependency of the nmem-rs
-              # workspace, pinned (version + checksum) in nmem-rs/Cargo.lock, and the
-              # build script fetches it itself. Nothing to check out, but the build
-              # still needs Python 3.11+ (tomllib) to read that pin.
-              registry="$(awk '
-                /^\[\[package\]\]/ { name = ""; next }
-                /^name = / { name = $3; next }
-                /^source = / && name == "\"hawdb\"" { print $3 }
-              ' nmem-rs/Cargo.lock 2>/dev/null || true)"
-              if [[ "$registry" == '"registry+https://github.com/rust-lang/crates.io-index"' ]]; then
-                echo "mode=registry" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              # Upstream-main HawDB pins are exact Git revisions (nowledge-co/mem#11689).
-              # The build script fetches and verifies the checksummed archive itself;
-              # no checkout or registry entry is needed here.
-              if [[ "$registry" =~ ^\"git\+https://github\.com/nowledge-co/hawdb\.git\?rev=([0-9a-f]{40})#([0-9a-f]{40})\"$ ]] && \
-                 [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
-                echo "mode=archive" >> "$GITHUB_OUTPUT"
-                echo "hawdb_rev=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              echo "::error::Source must pin HawDB as one crates.io package or an exact Git revision in nmem-rs/Cargo.lock (or, before #7222, as an exact dependency gitlink)." >&2
-              exit 1
-            fi
-            read -r entry_mode kind sha dependency_path <<< "$entry"
-            if ! [[ "$entry_mode" == 160000 && "$kind" == commit && "$sha" =~ ^[0-9a-f]{40}$ && "$dependency_path" == hawdb ]]; then
-              echo "::error::Source must record HawDB as an exact dependency gitlink." >&2
-              exit 1
-            fi
-            {
-              echo "mode=gitlink"
-              echo "sha=$sha"
-            } >> "$GITHUB_OUTPUT"
-          fi
+          resolver="$RUNNER_TEMP/resolve-desktop-dependency.sh"
+          gh api --header 'Accept: application/vnd.github.raw+json' \
+            "repos/$TOOLS_REPOSITORY/contents/scripts/resolve-desktop-dependency.sh?ref=$TOOLS_SHA" \
+            > "$resolver"
+          bash "$resolver" "$PWD" "$(git rev-parse HEAD)"
 
       - &checkout_hawdb_dependency
         name: Checkout HawDB dependency
@@ -889,14 +907,6 @@ jobs:
           bazelisk-cache: true
           repository-cache: true
 
-      - name: Authenticate Bazel remote cache
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: ${{ env.GCP_BAZEL_CACHE_PROJECT_ID }}
-          workload_identity_provider: ${{ env.GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.GCP_BAZEL_CACHE_SERVICE_ACCOUNT }}
-
       - name: Build (arm64, rust backend, signed, notarized)
         working-directory: nowledge-graph
         run: |
@@ -904,7 +914,14 @@ jobs:
           unset APPLE_CERTIFICATE
           unset APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries
+          # Qualify --bazel-hawdb-server on nightlies once the source checkout
+          # carries the macOS release-parity profile (size opt + minos + dSYM);
+          # RC and GA releases stay on Cargo until qualification completes.
+          bazel_server_flag=""
+          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
+            bazel_server_flag="--bazel-hawdb-server"
+          fi
+          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
           ./scripts/build-macos.sh --arch arm64 --skip-python
 
       - name: Locate + rename DMG
@@ -972,7 +989,7 @@ jobs:
 
   build-macos-x86_64:
     if: ${{ inputs.windows_only != true }}
-    needs: [meta, select-macos-runner]
+    needs: [meta, select-macos-runner, yield-nightly]
     runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.x86_64) }}
     # 300, not 180: see build-macos-arm64 (0.10.101-rc1 evidence).
     timeout-minutes: 300
@@ -988,6 +1005,7 @@ jobs:
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
+      - *restore_self_hosted_workspace_write
       - name: Checkout private source (nowledge-co/mem)
         uses: actions/checkout@v4
         with:
@@ -1161,14 +1179,6 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
-
-      - name: Authenticate Bazel remote cache
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: ${{ env.GCP_BAZEL_CACHE_PROJECT_ID }}
-          workload_identity_provider: ${{ env.GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.GCP_BAZEL_CACHE_SERVICE_ACCOUNT }}
 
       - name: Build (x86_64, rust backend, signed, notarized)
         working-directory: nowledge-graph
@@ -1786,17 +1796,18 @@ jobs:
           bazelisk-cache: true
           repository-cache: true
 
-      - name: Authenticate Bazel remote cache
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: ${{ env.GCP_BAZEL_CACHE_PROJECT_ID }}
-          workload_identity_provider: ${{ env.GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.GCP_BAZEL_CACHE_SERVICE_ACCOUNT }}
-
       - name: Build Rust backend bundle (Linux x86_64)
         working-directory: nowledge-graph
-        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries
+        run: |
+          set -euo pipefail
+          # Qualify --bazel-hawdb-server on nightlies once the source checkout
+          # carries the unified Bazel server release-parity profile; RC and GA
+          # releases stay on Cargo until qualification completes.
+          bazel_server_flag=""
+          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
+            bazel_server_flag="--bazel-hawdb-server"
+          fi
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
 
       - name: Build .deb + .AppImage (Tauri native)
         working-directory: nowledge-graph
@@ -2323,14 +2334,6 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
-
-      - name: Authenticate Bazel remote cache
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: ${{ env.GCP_BAZEL_CACHE_PROJECT_ID }}
-          workload_identity_provider: ${{ env.GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.GCP_BAZEL_CACHE_SERVICE_ACCOUNT }}
 
       - name: Build Rust backend bundle (Linux x86_64, Vulkan)
         working-directory: nowledge-graph

@@ -29,6 +29,8 @@ on:
       - scripts/test_select_windows_runner.mjs
       - scripts/select-macos-runner.mjs
       - scripts/test_select_macos_runner.mjs
+      - scripts/preflight-desktop-dependency.sh
+      - scripts/resolve-desktop-dependency.sh
       - scripts/test_ga_promotion_contract.py
       - scripts/test_pdfium_source_compat.ps1
       - scripts/verify-ga-delivery.mjs
@@ -57,6 +59,8 @@ on:
       - scripts/test_remove_desktop_pause_routes.mjs
       - scripts/verify-controlled-desktop-update.mjs
       - scripts/test_verify_controlled_desktop_update.mjs
+      - scripts/nightly-manifest.mjs
+      - scripts/test_nightly_manifest.mjs
       - scripts/upload-draft-release-assets.mjs
       - scripts/test_upload_draft_release_assets.mjs
       - scripts/assert-fresh-r2-version.mjs
@@ -98,6 +102,8 @@ on:
       - scripts/test_select_windows_runner.mjs
       - scripts/select-macos-runner.mjs
       - scripts/test_select_macos_runner.mjs
+      - scripts/preflight-desktop-dependency.sh
+      - scripts/resolve-desktop-dependency.sh
       - scripts/test_ga_promotion_contract.py
       - scripts/test_pdfium_source_compat.ps1
       - scripts/verify-ga-delivery.mjs
@@ -126,6 +132,8 @@ on:
       - scripts/test_remove_desktop_pause_routes.mjs
       - scripts/verify-controlled-desktop-update.mjs
       - scripts/test_verify_controlled_desktop_update.mjs
+      - scripts/nightly-manifest.mjs
+      - scripts/test_nightly_manifest.mjs
       - scripts/upload-draft-release-assets.mjs
       - scripts/test_upload_draft_release_assets.mjs
       - scripts/assert-fresh-r2-version.mjs
@@ -168,6 +176,8 @@ jobs:
         run: node --test scripts/test_date_ga_changelog.mjs
       - name: Check exact GA delivery gate
         run: node --test scripts/test_verify_ga_delivery.mjs scripts/test_publish_apt_landing.mjs scripts/test_verify_upgrade_pause.mjs scripts/test_desktop_upgrade_pause_worker.mjs scripts/test_prepare_desktop_pause.mjs scripts/test_open_apt_pause_route.mjs scripts/test_desktop_update_operator.mjs scripts/test_remove_desktop_pause_routes.mjs scripts/test_verify_controlled_desktop_update.mjs
+      - name: Check Nightly manifest signing and delivery
+        run: node --test scripts/test_nightly_manifest.mjs
       - name: Check exact Desktop preview packages
         run: node --test scripts/test_prepare_desktop_preview.mjs
       - name: Check draft Release asset reconciliation
