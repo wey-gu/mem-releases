@@ -18,10 +18,11 @@ Keep its publication separate from the RC and GA steps below.
   at a fixed SHA. Product CI and builds need no website checkout or writeback.
 - Notes, translations and publication dates belong to the website. Engineering
   worksheets and source/CI/website/artifact receipts belong to mem-releases.
-- Both canonical E2E gates must pass for RELEASE_SHA before any RC/GA tag.
+- Both canonical E2E gates must pass for RELEASE_SHA before cutting any RC/GA source tag.
 - The GA source must contain the highest-numbered RC source in Git history;
   normal promotion uses that exact accepted RC commit and its original bytes.
-- Public Changelog deployment/readback precedes package distribution.
+- Public Changelog deployment and readback precede package distribution,
+  except for an accepted Desktop GitHub prerelease under section 5.
 - Promote accepted RC artifact bytes without rebuilding; preserve all Desktop
   authority, recovery and delivery-readback gates.
 
@@ -216,6 +217,9 @@ existing identity or promote an older RC to conceal the mismatch.
 
 ## 3. Prepare website notes independently
 
+Only the accepted Desktop RC path in section 5 can proceed without website
+notes. Keep the website gate for GA and all other distribution.
+
 Follow the [release notes and changelog standard](docs/RELEASE_NOTES_GUIDE.md)
 for scope filtering, breaking-change placement, templates, documentation links,
 and four-language review. Write and review notes in
@@ -243,15 +247,15 @@ the selected release asset; record that comparison with the release evidence.
 Merge website notes in the canonical repository. Ask the website maintainer
 to synchronize the deployment mirror through its supported deploy path. Wait
 for successful deployment, then publicly read back the release entry, version,
-unreleased state and representative notes before package distribution. Record
+unreleased state and representative notes before distribution covered by section 3. Record
 canonical/deployment SHAs and the OpenAPI digest in mem-releases. Source
 qualification and candidate builds can proceed while website work is pending.
 
 ## 4. Qualify the exact selected source
 
 Run source preflight against RELEASE_SHA. Require terminal success for both
-`ci/mem-frontend-e2e` and `ci/mem-shell-e2e` on that SHA before any RC/GA tag or
-package distribution. Record source SHA and context/run URLs. Failed, missing,
+`ci/mem-frontend-e2e` and `ci/mem-shell-e2e` on that SHA before cutting RC/GA source tags or
+starting GA distribution. Record source SHA and context/run URLs. Failed, missing,
 pending, cancelled, skipped, superseded and different-SHA results block tags.
 Before tagging, fetch the reviewed Release Tools commit and record its full SHA
 as `TOOLS_SHA`. From the Release Tools checkout run:
@@ -276,6 +280,14 @@ changes RELEASE_SHA and requires all affected qualification again. No previous r
 source manifest check or manual inspection substitutes for a required gate.
 
 ## 5. Cut and smoke the RC
+
+For a Desktop-only RC, keep the source tag and use its immutable
+`release-tools/<version>-rcN-rN` ref for the build. Do not push a second
+RC tag to this repository. After all six packages pass version acceptance,
+[dispatch the independent publication workflow](docs/DESKTOP_VERSION_E2E.md#public-desktop-rc).
+It uses the accepted packages and does not require the website or GA.
+
+For a coordinated release, use the following tag procedure.
 
 Create coordinated annotated `v<version>-rcN` tags from `RELEASE_SHA` in each
 source repository required by the release workflow. In the Release Tools

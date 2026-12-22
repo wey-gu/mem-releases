@@ -28,7 +28,9 @@ on:
       - scripts/test_verify_packaged_desktop.py
       - scripts/install_desktop_version_runtime.py
       - scripts/test_install_desktop_version_runtime.py
-      - scripts/desktop_version_receipts.py
+      - scripts/publish_desktop_rc.py
+      - scripts/test_publish_desktop_rc.py
+      - .github/workflows/publish-desktop-rc.yml
 
 permissions:
   contents: read
@@ -43,6 +45,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: |
+          python -m unittest discover -s scripts -p test_publish_desktop_rc.py -v
           python -m unittest discover -s scripts -p test_verify_packaged_desktop.py -v
           python -m unittest discover -s scripts -p test_install_desktop_version_runtime.py -v
       - name: Diagnose Ubuntu runtime DNS

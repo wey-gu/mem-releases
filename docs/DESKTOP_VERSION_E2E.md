@@ -1,7 +1,7 @@
 # Packaged Desktop version acceptance
 
 After each RC build, run `desktop-version-e2e.yml` with its exact completed
-tag-push `release-desktop` run ID, source RC tag, and full Mem `RELEASE_SHA`. Retain the
+`release-desktop` run ID, source RC tag, and full Mem `RELEASE_SHA`. Retain the
 test workflow SHA/run URL alongside the release record. This is a read-only
 acceptance workflow: it does not build replacements, publish packages, promote
 GA, or change the update authority.
@@ -13,8 +13,8 @@ and uses AppImage's extracted AppRun with its original APPIMAGE/APPDIR identity.
 RPM executes as an unprivileged user on Fedora; each other case uses a fresh
 native hosted runner. Do not run the verifier against a developer profile.
 
-The build run must identify that exact RC tag, including its suffix. Manual or
-repository-dispatch builds lack that verifiable run identity and are rejected.
+The build run must identify that exact RC tag, including its suffix. For a manual build use its immutable RC tag or pass the matching
+`build_tools_tag` for a release-tools dispatch.
 Receipts also bind the build workflow commit, attempt and immutable artifact ID;
 another RC built from the same source version and SHA cannot qualify this one.
 
@@ -28,6 +28,22 @@ support, the original App must also report the candidate's full tag version
 through `--build-release-version`. This value is bound in every platform
 receipt. Historical source without the stamp retains the numeric version
 check. `browse-now` retains its independent component version.
+
+### Public Desktop RC
+
+Use the successful verification run ID, not the build ID. Run this on main:
+
+```bash
+gh workflow run publish-desktop-rc.yml -R wey-gu/mem-releases --ref main \
+  -f release_tag=v0.10.144-rc2 -f verification_run_id=51053748291
+```
+
+The workflow rechecks the producer and all six receipts against the GitHub
+assets. It publishes the same draft as a prerelease with latest disabled.
+Use only the built-in repository token so creation of a missing tag at the
+producer commit cannot trigger push builds. Never push the tag manually.
+Check the anonymous releases API for both DMGs and confirm that latest
+did not change. No website deployment or stable update operation is needed.
 
 ### Publish an accepted Desktop RC for internal testing
 
