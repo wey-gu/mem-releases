@@ -115,9 +115,6 @@ def accept(root, version, source_sha, build_run_id, identity):
 if __name__ == "__main__":
     identity = {"release_tag": os.environ["RELEASE_TAG"], "build_workflow_sha": os.environ["BUILD_WORKFLOW_SHA"],
                 "build_attempt": os.environ["BUILD_ATTEMPT"], "artifacts": json.loads(os.environ["ARTIFACTS"])}
-    assets = accept(Path(sys.argv[1]), os.environ["VERIFY_VERSION"], os.environ["SOURCE_SHA"],
+    accept(Path(sys.argv[1]), os.environ["VERIFY_VERSION"], os.environ["SOURCE_SHA"],
                     os.environ["BUILD_RUN_ID"], identity)
-    if output_path := os.environ.get("GITHUB_OUTPUT"):
-        with open(output_path, "a") as output:
-            print(f"assets={json.dumps(assets, separators=(',', ':'))}", file=output)
     print("PASS: 6/6 packaged Desktop version receipts")

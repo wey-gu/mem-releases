@@ -1,8 +1,12 @@
 # Release ordering
 
-Publish the Changelog website before publishing any release packages. Do not
-start package distribution until the Changelog deployment has completed
-successfully.
+An accepted Desktop RC can be published independently with
+`publish-desktop-rc.yml` on main. Use the original six packages and the
+successful Desktop version acceptance run. This GitHub prerelease needs
+no website change. Keep the stable release, update authority and GA gates
+unchanged. Do not push another tag or rebuild the packages.
+
+All other package distribution requires successful Changelog deployment.
 
 # Changelog repository and synchronization
 
@@ -10,14 +14,14 @@ Submit all Changelog and release-note changes to the canonical repository:
 `git@github.com:nowledge-co/nowledge-labs-website`.
 
 `git@github.com:wey-gu/nowledge-labs-website.git` is a mirror. Do not edit,
-commit, or push release-note changes directly to it. During each release,
+commit, or push release-note changes directly to it. For releases that require website notes,
 ask a maintainer to synchronize the mirror from the canonical repository.
 Wait for that synchronization and the Changelog deployment to complete,
-then read back the public Changelog before distributing release packages.
+then read back the public Changelog before distributing those packages.
 
 # Desktop update delivery
 
-Before package distribution, verify named operator authentication and the
+Before GA package distribution, verify named operator authentication and the
 known-good stable release in the production desktop update authority. After all
 GA artifacts are ready, prepare and publish the exact candidate using the
 observed revision and a persisted operation UUID. Retain the stable recovery
@@ -100,7 +104,7 @@ and archive listing are not substitutes for executing the packaged binaries.
 Any install, launch, readiness, probe, or response-parsing failure must make
 the version E2E exit nonzero.
 
-Before creating any RC or GA tag or starting package distribution, require
+Before cutting any source RC or GA tag or starting GA distribution, require
 terminal success for both canonical E2E gates against the exact `RELEASE_SHA`:
 `ci/mem-frontend-e2e` (Web E2E and Web contract tests) and
 `ci/mem-shell-e2e` (desktop shell E2E). Failed, missing, pending, cancelled,
@@ -123,7 +127,7 @@ waive this gate.
    generates pages; it never writes product code. Website CI owns copy/page
    and localization checks. A website checkout is not a Mem release prerequisite.
 4. Review notes in the canonical website, deploy through its owner, and read
-   back the public Changelog before package distribution. Record source SHA,
+   back the public Changelog before GA distribution. Record source SHA,
    website SHA and API digest in mem-releases. An unchanged API may retain an
    older website source receipt only after proving its bytes match RELEASE_SHA.
 5. Qualify RELEASE_SHA with all source and mandatory E2E gates. ARM64

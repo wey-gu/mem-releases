@@ -1,0 +1,38 @@
+name: Publish accepted Desktop RC
+run-name: Publish ${{ inputs.release_tag }} from acceptance ${{ inputs.verification_run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact Desktop RC tag (vX.Y.Z-rcN)
+        type: string
+        required: true
+      verification_run_id:
+        description: Successful desktop-version-e2e run ID
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    name: Publish ${{ inputs.release_tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: release-desktop-refs/tags/${{ inputs.release_tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # The repository token prevents a new release tag from starting push workflows.
+      - name: Verify receipts and publish ${{ inputs.release_tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERIFICATION_RUN_ID: ${{ inputs.verification_run_id }}
+        run: python3 scripts/publish_desktop_rc.py
