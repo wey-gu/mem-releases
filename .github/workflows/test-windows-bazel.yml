@@ -11,15 +11,9 @@ name: test-windows-bazel
         type: string
 permissions:
   contents: read
-  id-token: write
 concurrency:
   group: test-windows-bazel-${{ inputs.source_ref }}
   cancel-in-progress: false
-env:
-  NMEM_BAZEL_REMOTE_CACHE: https://storage.googleapis.com/bazel-cache-nowledge
-  GCP_BAZEL_CACHE_PROJECT_ID: ci-cd-503413
-  GCP_BAZEL_CACHE_SERVICE_ACCOUNT: github-bazel-cache@ci-cd-503413.iam.gserviceaccount.com
-  GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER: projects/789880242959/locations/global/workloadIdentityPools/github-actions/providers/nowledge-mem
 jobs:
   build-windows-bazel:
     runs-on: windows-2022
@@ -261,13 +255,6 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
-      - name: Authenticate Bazel remote cache
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: "${{ env.GCP_BAZEL_CACHE_PROJECT_ID }}"
-          workload_identity_provider: "${{ env.GCP_BAZEL_CACHE_WORKLOAD_IDENTITY_PROVIDER }}"
-          service_account: "${{ env.GCP_BAZEL_CACHE_SERVICE_ACCOUNT }}"
       - name: Build Rust backend bundle (Windows)
         working-directory: nowledge-graph
         shell: bash

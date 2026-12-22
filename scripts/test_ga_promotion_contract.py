@@ -2220,3 +2220,30 @@ class SelfHostedMacWorkspaceWriteTest(unittest.TestCase):
         self.assertEqual(steps[0]["if"], "runner.environment == 'self-hosted'")
         self.assertIn('chmod -R u+w "$GITHUB_WORKSPACE"', steps[0]["run"])
         self.assertTrue(str(steps[1].get("uses", "")).startswith("actions/checkout"))
+
+
+class BazelRemoteCacheDisabledTest(unittest.TestCase):
+    def test_no_workflow_enables_bazel_gcs_remote_cache(self):
+        import yaml
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            with self.subTest(workflow=path.name):
+                wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+                wf_env = wf.get("env") or {}
+                self.assertFalse(wf_env.get("NMEM_BAZEL_REMOTE_CACHE"))
+                for key in wf_env:
+                    self.assertFalse(key.startswith("GCP_BAZEL_CACHE_"), f"{path.name} sets {key}")
+                for job_name, job in (wf.get("jobs") or {}).items():
+                    job_env = job.get("env") or {}
+                    self.assertFalse(job_env.get("NMEM_BAZEL_REMOTE_CACHE"), f"{path.name}:{job_name}")
+                    for key in job_env:
+                        self.assertFalse(key.startswith("GCP_BAZEL_CACHE_"), f"{path.name}:{job_name} sets {key}")
+                    for step in job.get("steps") or []:
+                        self.assertNotEqual(step.get("name"), "Authenticate Bazel remote cache")
+                        self.assertFalse(str(step.get("uses", "")).startswith("google-github-actions/auth"))
+
+    def test_bazel_workflows_drop_unused_id_token_permission(self):
+        import yaml
+        for name in ("release-desktop.yml", "macos-self-hosted-bench.yml", "test-windows-bazel.yml"):
+            with self.subTest(workflow=name):
+                wf = yaml.safe_load(workflow_text(name))
+                self.assertNotIn("id-token", wf.get("permissions") or {})
