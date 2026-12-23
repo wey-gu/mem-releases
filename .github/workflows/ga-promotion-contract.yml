@@ -29,6 +29,8 @@ on:
       - scripts/test_select_windows_runner.mjs
       - scripts/select-macos-runner.mjs
       - scripts/test_select_macos_runner.mjs
+      - scripts/self-hosted-mac/job-started.sh
+      - scripts/test_self_hosted_mac_job_started.py
       - scripts/preflight-desktop-dependency.sh
       - scripts/resolve-desktop-dependency.sh
       - scripts/test_ga_promotion_contract.py
@@ -102,6 +104,8 @@ on:
       - scripts/test_select_windows_runner.mjs
       - scripts/select-macos-runner.mjs
       - scripts/test_select_macos_runner.mjs
+      - scripts/self-hosted-mac/job-started.sh
+      - scripts/test_self_hosted_mac_job_started.py
       - scripts/preflight-desktop-dependency.sh
       - scripts/resolve-desktop-dependency.sh
       - scripts/test_ga_promotion_contract.py
@@ -190,3 +194,5 @@ jobs:
         run: node --test scripts/test_select_windows_runner.mjs
       - name: Check macOS runner selection and fallback
         run: node --test scripts/test_select_macos_runner.mjs
+      - name: Check the self-hosted Mac job-started hook
+        run: python3 -m unittest scripts/test_self_hosted_mac_job_started.py
