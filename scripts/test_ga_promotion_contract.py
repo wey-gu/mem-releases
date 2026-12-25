@@ -1392,7 +1392,11 @@ def github_expr(expression, context):
 
 
 def meta_context(outputs, extra=None):
-    context = {f"needs.meta.outputs.{k}": v for k, v in outputs.items()}
+    context = {
+        "needs.meta.outputs.retain_nightly_artifacts": "false",
+        "needs.meta.outputs.source_sha_short": "",
+    }
+    context.update({f"needs.meta.outputs.{k}": v for k, v in outputs.items()})
     context.update({f"steps.resolve.outputs.{k}": v for k, v in outputs.items()})
     context.update({
         "steps.rpm.outcome": "success",
@@ -1402,6 +1406,7 @@ def meta_context(outputs, extra=None):
         "env.RUSTC_WRAPPER": "sccache",
         "env.CLOUDFLARE_ZONE_ID": "zone", "env.CLOUDFLARE_API_TOKEN": "token",
         "inputs.allow_newer_desktop_latest": False,
+        "inputs.retain_nightly_artifacts": False,
         "inputs.windows_runner_probe": False,
         "inputs.windows_cache_benchmark": False,
         "inputs.windows_only": False,
@@ -1696,6 +1701,7 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
                                      ("workflow_dispatch", "0.10.102", False), ("push", None, False),
                                      ("repository_dispatch", None, False)):
             self.assertEqual(github_expr(report_if, {"github.event_name": event, "inputs.tag": tag, "inputs.windows_only": False,
+                                                    "inputs.retain_nightly_artifacts": False,
                                                     "inputs.windows_runner_probe": False, "inputs.windows_cache_benchmark": False,
                                                     "github.ref": "refs/heads/main"}),
                              expected, (event, tag))
@@ -1704,6 +1710,7 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
     def test_candidate_workflow_build_cannot_modify_the_shared_nightly_tracker(self):
         condition = self.jobs["nightly-report"]["if"]
         context = {"inputs.tag": "nightly", "inputs.windows_only": False,
+                   "inputs.retain_nightly_artifacts": False,
                    "inputs.windows_runner_probe": False, "inputs.windows_cache_benchmark": False}
         self.assertTrue(github_expr(condition, dict(context, **{"github.ref": "refs/heads/main"})))
         for ref in ("refs/heads/compiler-candidate", "refs/tags/compiler-candidate"):
@@ -1713,10 +1720,12 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
     def test_isolated_runner_probe_cannot_certify_the_shared_nightly_tracker(self):
         condition = self.jobs["nightly-report"]["if"]
         context = {"inputs.tag": "nightly", "inputs.windows_only": False,
+                   "inputs.retain_nightly_artifacts": False,
                    "inputs.windows_runner_probe": False, "inputs.windows_cache_benchmark": False,
                    "github.ref": "refs/heads/main"}
         self.assertTrue(github_expr(condition, context))
-        for flag in ("inputs.windows_runner_probe", "inputs.windows_cache_benchmark", "inputs.windows_only"):
+        for flag in ("inputs.windows_runner_probe", "inputs.windows_cache_benchmark",
+                     "inputs.windows_only", "inputs.retain_nightly_artifacts"):
             with self.subTest(flag=flag):
                 self.assertFalse(github_expr(condition, dict(context, **{flag: True})))
 
@@ -1764,6 +1773,132 @@ class ReleaseDesktopNightlyContractTest(unittest.TestCase):
                 for call in calls:
                     if call["args"][:2] == ["issue", "create"]:
                         self.assertEqual(call["args"][call["args"].index("--title") + 1], title)
+
+    def test_opt_in_nightly_artifact_retention_is_isolated_from_rc_and_ga(self):
+        result, outputs, _, summary = self.resolve(
+            "workflow_dispatch", DISPATCH_TAG="nightly", DISPATCH_PUBLISH="false",
+            RETAIN_NIGHTLY_ARTIFACTS="true", DISPATCH_SOURCE_REF=NIGHTLY_SHA,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs["is_nightly"], "true")
+        self.assertEqual(outputs["retain_nightly_artifacts"], "true")
+        self.assertEqual(outputs["source_sha_short"], NIGHTLY_SHA[:12])
+        self.assertEqual((outputs["is_dry_run"], outputs["run_publish"], outputs["run_vulkan"]),
+                         ("false", "false", "false"))
+        self.assertIn(f"nightly-desktop-*-{NIGHTLY_SHA[:12]}", summary)
+
+        extra = {"github.event_name": "workflow_dispatch", "inputs.tag": "nightly",
+                 "inputs.retain_nightly_artifacts": True}
+        self.assertEqual(self.side_effect_reachable(outputs, extra), [])
+        retain_ctx = meta_context(outputs, extra)
+        ordinary_nightly_ctx = meta_context(dict(outputs, retain_nightly_artifacts="false"),
+                                            dict(extra, **{"inputs.retain_nightly_artifacts": False}))
+        rc_ctx = meta_context({"version": "0.10.102-rc1", "is_dry_run": "true",
+                               "run_publish": "false", "run_vulkan": "false",
+                               "is_nightly": "false", "retain_nightly_artifacts": "false",
+                               "source_sha_short": ""},
+                              {"github.event_name": "push", "inputs.tag": None,
+                               "inputs.retain_nightly_artifacts": False})
+
+        expected_opt_in = {
+            "build-macos-arm64": ["nightly-desktop-macos-arm64-${{ needs.meta.outputs.source_sha_short }}"],
+            "build-macos-x86_64": ["nightly-desktop-macos-x86_64-${{ needs.meta.outputs.source_sha_short }}"],
+            "build-windows": ["nightly-desktop-windows-x86_64-${{ needs.meta.outputs.source_sha_short }}"],
+            "build-linux-deb-appimage": [
+                "nightly-desktop-linux-deb-appimage-${{ needs.meta.outputs.source_sha_short }}",
+                "nightly-desktop-linux-rpm-${{ needs.meta.outputs.source_sha_short }}",
+            ],
+        }
+        for job, expected_names in expected_opt_in.items():
+            steps = self.jobs[job]["steps"]
+            opt_in_uploads = [s for s in steps
+                              if str(s.get("uses", "")).startswith("actions/upload-artifact")
+                              and s["with"]["name"].startswith("nightly-desktop-")]
+            self.assertEqual([s["with"]["name"] for s in opt_in_uploads], expected_names, job)
+            for upload in opt_in_uploads:
+                self.assertEqual(upload["with"]["retention-days"], 7)
+                self.assertTrue(github_expr(upload["if"], retain_ctx), upload["with"]["name"])
+                self.assertFalse(github_expr(upload["if"], ordinary_nightly_ctx), upload["with"]["name"])
+                self.assertFalse(github_expr(upload["if"], rc_ctx), upload["with"]["name"])
+            # Standard RC/GA upload buckets stay disabled in opt-in nightly mode.
+            std_uploads = [s for s in steps
+                           if str(s.get("uses", "")).startswith("actions/upload-artifact")
+                           and s["with"]["name"] in CPU_ARTIFACTS]
+            for upload in std_uploads:
+                self.assertFalse(github_expr(upload["if"], retain_ctx), upload["with"]["name"])
+
+        # Smoke must run before the opt-in upload on smoked platforms.
+        for job in ("build-macos-arm64", "build-linux-deb-appimage"):
+            steps = self.jobs[job]["steps"]
+            smoke_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Smoke the packaged backend in isolation")
+            upload_idx = next(i for i, s in enumerate(steps)
+                              if str(s.get("uses", "")).startswith("actions/upload-artifact")
+                              and s["with"]["name"].startswith("nightly-desktop-"))
+            self.assertLess(smoke_idx, upload_idx, job)
+
+        # Invalid combinations fail closed in meta.
+        for event, env in (
+            ("workflow_dispatch", {"DISPATCH_TAG": "nightly", "DISPATCH_PUBLISH": "true", "RETAIN_NIGHTLY_ARTIFACTS": "true"}),
+            ("workflow_dispatch", {"DISPATCH_TAG": "0.10.102", "DISPATCH_PUBLISH": "false", "RETAIN_NIGHTLY_ARTIFACTS": "true"}),
+            ("workflow_dispatch", {"DISPATCH_TAG": "0.10.102-rc1", "DISPATCH_PUBLISH": "false", "RETAIN_NIGHTLY_ARTIFACTS": "true"}),
+            ("workflow_dispatch", {"DISPATCH_TAG": "nightly", "DISPATCH_PUBLISH": "false", "RETAIN_NIGHTLY_ARTIFACTS": "true", "WINDOWS_RUNNER_PROBE": "true"}),
+            ("workflow_dispatch", {"DISPATCH_TAG": "nightly", "DISPATCH_PUBLISH": "false", "RETAIN_NIGHTLY_ARTIFACTS": "true", "WINDOWS_CACHE_BENCHMARK": "true"}),
+            ("push", {"PUSH_REF": "v0.10.102-rc1", "RETAIN_NIGHTLY_ARTIFACTS": "true"}),
+            ("repository_dispatch", {"PAYLOAD_REF": "v0.10.102-rc1", "PAYLOAD_VERSION": "0.10.102-rc1", "RETAIN_NIGHTLY_ARTIFACTS": "true"}),
+        ):
+            with self.subTest(event=event, env=env):
+                bad, bad_out, _, _ = self.resolve(event, **env)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertEqual(bad_out, {})
+
+        # meta itself remains reachable when probe flags are combined with retain_nightly_artifacts so it fails closed.
+        self.assertTrue(github_expr(self.jobs["meta"]["if"], {
+            "inputs.retain_nightly_artifacts": True,
+            "inputs.windows_runner_probe": True,
+            "inputs.windows_cache_benchmark": False,
+        }))
+
+    def test_nightly_provenance_script_writes_valid_sha256_manifest_and_smoke_fails_closed(self):
+        import hashlib
+        sample = self.tmp / "Nowledge Mem_0.10.102-nightly.20261225_aarch64.dmg"
+        sample.write_bytes(b"nightly-installer-bytes")
+        out_file = self.tmp / "provenance.json"
+        step = self.step("build-macos-arm64", name="Write nightly artifact provenance (macOS arm64)")
+        res, _, _, _ = self.run_script(step["run"], {
+            "PLATFORM": "macos-arm64",
+            "ARTIFACT_FILE_1": str(sample),
+            "ARTIFACT_FILE_2": "",
+            "PROVENANCE_OUT": str(out_file),
+            "VERSION": "0.10.102-nightly.20261225",
+            "SOURCE_SHA": NIGHTLY_SHA,
+            "TOOLS_REPO": "wey-gu/mem-releases",
+            "TOOLS_SHA": "b" * 40,
+            "RUN_ID": "987654",
+            "RUN_ATTEMPT": "1",
+        })
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(out_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["channel"], "nightly-engineering")
+        self.assertIs(data["published"], False)
+        self.assertEqual(data["source_sha"], NIGHTLY_SHA)
+        self.assertEqual(data["artifacts"], [{
+            "file": sample.name,
+            "size": len(b"nightly-installer-bytes"),
+            "sha256": hashlib.sha256(b"nightly-installer-bytes").hexdigest(),
+        }])
+
+        # Missing release-smoke-core.sh fails closed when retain_nightly_artifacts=true.
+        smoke_step = self.step("build-macos-arm64", name="Smoke the packaged backend in isolation")
+        empty_dir = self.tmp / "no-smoke-src"
+        empty_dir.mkdir()
+        fail_res = subprocess.run(
+            ["bash", "-e", "-c", smoke_step["run"]], cwd=empty_dir, capture_output=True, text=True,
+            env={**os.environ, "PACKAGE": str(sample), "VERSION": "0.10.102-nightly.20261225",
+                 "RETAIN_NIGHTLY": "true"},
+        )
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertIn("retain_nightly_artifacts requires scripts/release-smoke-core.sh",
+                      fail_res.stdout + fail_res.stderr)
 
     def test_release_jobs_do_not_save_target_or_pnpm_caches_that_tag_runs_never_restore(self):
         for name, job in self.jobs.items():

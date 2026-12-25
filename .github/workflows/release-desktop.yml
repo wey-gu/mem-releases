@@ -27,8 +27,13 @@
 #   no release/distribution publication: `meta` resolves it to is_dry_run=false AND
 #   run_publish=false, so the prerelease, -vulkan attach, and publish jobs
 #   (the only jobs that write a GH Release, R2, APT, or the updater feed) are
-#   all skipped; Vulkan is forced off; build artifacts are not uploaded (an
-#   unreleased main build must not become a public download). It runs in its
+#   all skipped; Vulkan is forced off; ordinary nightlies upload no build
+#   artifacts (an unreleased main build must not become a public download by
+#   default). An explicit manual opt-in (`retain_nightly_artifacts=true` with
+#   `tag=nightly` and `publish=false`) retains the built installers and safe
+#   SHA-256 provenance as 7-day engineering Actions artifacts under dedicated
+#   `nightly-desktop-*` bucket names while keeping all RC/GA/R2/APT/updater
+#   paths completely unreachable; see docs/NIGHTLY_ARTIFACTS.md. It runs in its
 #   own concurrency group, so it can never queue behind, replace, or cancel a
 #   release run; release-shape-nightly.yml does not dispatch it while a
 #   release run is in flight.
@@ -56,6 +61,11 @@ on:
         required: false
         type: boolean
         default: true
+      retain_nightly_artifacts:
+        description: "Opt-in: retain built Desktop installers + SHA-256 provenance as 7-day Actions artifacts for a manual tag=nightly run (requires publish=false; never publishes to R2, APT, updater, or GH Releases)."
+        required: false
+        type: boolean
+        default: false
       latest:
         description: "Deprecated compatibility input; desktop latest is discovered from R2 and this value does not gate it."
         required: false
@@ -328,7 +338,9 @@ jobs:
   # out the private repo at the right tag.
   # -----------------------------------------------------------------------
   meta:
-    if: ${{ inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true }}
+    # Ensure invalid retain_nightly_artifacts + probe combinations fail closed
+    # in the resolver instead of silently skipping meta.
+    if: ${{ inputs.retain_nightly_artifacts == true || (inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true) }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -338,6 +350,8 @@ jobs:
       run_publish: ${{ steps.resolve.outputs.run_publish }}
       run_vulkan: ${{ steps.resolve.outputs.run_vulkan }}
       is_nightly: ${{ steps.resolve.outputs.is_nightly }}
+      retain_nightly_artifacts: ${{ steps.resolve.outputs.retain_nightly_artifacts }}
+      source_sha_short: ${{ steps.resolve.outputs.source_sha_short }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -354,6 +368,9 @@ jobs:
           DISPATCH_VULKAN: ${{ inputs.build_vulkan }}
           DISPATCH_SOURCE_REF: ${{ inputs.source_ref }}
           WINDOWS_ONLY: ${{ inputs.windows_only }}
+          RETAIN_NIGHTLY_ARTIFACTS: ${{ inputs.retain_nightly_artifacts }}
+          WINDOWS_RUNNER_PROBE: ${{ inputs.windows_runner_probe }}
+          WINDOWS_CACHE_BENCHMARK: ${{ inputs.windows_cache_benchmark }}
           MEM_REPO_TOKEN: ${{ secrets.MEM_REPO_TOKEN }}
           PAYLOAD_REF: ${{ github.event.client_payload.ref }}
           PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
@@ -361,6 +378,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          RETAIN_NIGHTLY="${RETAIN_NIGHTLY_ARTIFACTS:-false}"
+          if [[ "$RETAIN_NIGHTLY" == "true" ]]; then
+            if [[ "$EVENT_NAME" != "workflow_dispatch" || "$DISPATCH_TAG" != "nightly" || "$DISPATCH_PUBLISH" != "false" || "${WINDOWS_RUNNER_PROBE:-false}" == "true" || "${WINDOWS_CACHE_BENCHMARK:-false}" == "true" ]]; then
+              echo "::error::retain_nightly_artifacts is accepted only for a manual tag=nightly build with publish=false and Windows probe/benchmark inputs off."
+              exit 1
+            fi
+          else
+            RETAIN_NIGHTLY="false"
+          fi
           if [[ "${WINDOWS_ONLY:-false}" == "true" && ( "$EVENT_NAME" != "workflow_dispatch" || "$DISPATCH_TAG" != "nightly" ) ]]; then
             echo "::error::windows_only is accepted only for a non-publishing tag=nightly manual build."
             exit 1
@@ -424,11 +450,19 @@ jobs:
             VERSION="${PKG}-nightly.$(date -u +%Y%m%d)"
             PUBLISH="false"
             VULKAN="false"
-            {
-              echo "### Nightly release-shape build"
-              echo "- Source: nowledge-co/mem \`${NIGHTLY_REF}\` @ \`${SOURCE_REF}\`"
-              echo "- Version label: \`${VERSION}\` (artifact names only; nothing is published or uploaded)"
-            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            if [[ "$RETAIN_NIGHTLY" == "true" ]]; then
+              {
+                echo "### Nightly release-shape build (with 7-day engineering artifacts)"
+                echo "- Source: nowledge-co/mem \`${NIGHTLY_REF}\` @ \`${SOURCE_REF}\`"
+                echo "- Version label: \`${VERSION}\` (retained as 7-day \`nightly-desktop-*-${SOURCE_REF:0:12}\` Actions artifacts; nothing is published to R2, APT, updater, or GitHub Releases)"
+              } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            else
+              {
+                echo "### Nightly release-shape build"
+                echo "- Source: nowledge-co/mem \`${NIGHTLY_REF}\` @ \`${SOURCE_REF}\`"
+                echo "- Version label: \`${VERSION}\` (artifact names only; nothing is published or uploaded)"
+              } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            fi
           fi
           # Any pre-release suffix (`-ci*`, `-rc*`, `-beta*`, etc.) is a dry
           # run. Only a bare semver `X.Y.Z` ever publishes. Same gate as
@@ -454,14 +488,20 @@ jobs:
             fi
             RC_VERSION="$VERSION"
           fi
-          echo "version=$VERSION"        >> "$GITHUB_OUTPUT"
-          echo "rc_version=$RC_VERSION" >> "$GITHUB_OUTPUT"
-          echo "source_ref=$SOURCE_REF"  >> "$GITHUB_OUTPUT"
-          echo "is_dry_run=$DRY"         >> "$GITHUB_OUTPUT"
-          echo "run_publish=$PUBLISH"    >> "$GITHUB_OUTPUT"
-          echo "run_vulkan=$VULKAN"      >> "$GITHUB_OUTPUT"
-          echo "is_nightly=$NIGHTLY"     >> "$GITHUB_OUTPUT"
-          echo "Resolved: version=$VERSION source_ref=$SOURCE_REF dry=$DRY publish=$PUBLISH vulkan=$VULKAN nightly=$NIGHTLY"
+          SOURCE_SHA_SHORT=""
+          if [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            SOURCE_SHA_SHORT="${SOURCE_REF:0:12}"
+          fi
+          echo "version=$VERSION"                          >> "$GITHUB_OUTPUT"
+          echo "rc_version=$RC_VERSION"                    >> "$GITHUB_OUTPUT"
+          echo "source_ref=$SOURCE_REF"                    >> "$GITHUB_OUTPUT"
+          echo "is_dry_run=$DRY"                           >> "$GITHUB_OUTPUT"
+          echo "run_publish=$PUBLISH"                      >> "$GITHUB_OUTPUT"
+          echo "run_vulkan=$VULKAN"                        >> "$GITHUB_OUTPUT"
+          echo "is_nightly=$NIGHTLY"                       >> "$GITHUB_OUTPUT"
+          echo "retain_nightly_artifacts=$RETAIN_NIGHTLY"  >> "$GITHUB_OUTPUT"
+          echo "source_sha_short=$SOURCE_SHA_SHORT"        >> "$GITHUB_OUTPUT"
+          echo "Resolved: version=$VERSION source_ref=$SOURCE_REF dry=$DRY publish=$PUBLISH vulkan=$VULKAN nightly=$NIGHTLY retain_nightly=$RETAIN_NIGHTLY"
 
       - name: Pre-flight GA policy before build and optional Vulkan jobs
         if: ${{ steps.resolve.outputs.run_publish == 'true' }}
@@ -946,11 +986,17 @@ jobs:
         shell: bash
         env:
           PACKAGE: ${{ steps.locate.outputs.dmg || steps.locate.outputs.deb }}
+          RETAIN_NIGHTLY: ${{ needs.meta.outputs.retain_nightly_artifacts }}
         run: |
           set -euo pipefail
           # Source refs older than the script cannot run it; say so loudly
-          # instead of failing a historical rebuild.
+          # instead of failing a historical rebuild, but fail closed when
+          # retaining opt-in nightly engineering artifacts.
           if [[ ! -f scripts/release-smoke-core.sh ]]; then
+            if [[ "$RETAIN_NIGHTLY" == "true" ]]; then
+              echo "::error::retain_nightly_artifacts requires scripts/release-smoke-core.sh in the source ref."
+              exit 1
+            fi
             echo "::warning title=Release smoke skipped::This source ref predates scripts/release-smoke-core.sh; run ./scripts/release-smoke.sh by hand before promoting."
             exit 0
           fi
@@ -960,12 +1006,72 @@ jobs:
             --expect-sha "$(git rev-parse HEAD)"
 
       # A nightly builds main, which may hold unreleased work: keep it off
-      # the public repository's downloadable workflow artifacts.
+      # the standard RC/GA artifact buckets.
       - uses: actions/upload-artifact@v4
         if: needs.meta.outputs.is_nightly != 'true'
         with:
           name: macos-arm64
           path: ${{ steps.locate.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write nightly artifact provenance (macOS arm64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        shell: bash
+        env:
+          PLATFORM: macos-arm64
+          ARTIFACT_FILE_1: ${{ steps.locate.outputs.dmg }}
+          ARTIFACT_FILE_2: ""
+          PROVENANCE_OUT: ${{ runner.temp }}/nightly-provenance-macos-arm64.json
+          VERSION: ${{ needs.meta.outputs.version }}
+          SOURCE_SHA: ${{ needs.meta.outputs.source_ref }}
+          TOOLS_REPO: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: &write_nightly_provenance_script |
+          set -euo pipefail
+          node - <<'NODE'
+          (async () => {
+            const crypto = require('node:crypto');
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const files = [process.env.ARTIFACT_FILE_1, process.env.ARTIFACT_FILE_2].filter(Boolean);
+            if (files.length === 0) throw new Error('No nightly artifact files provided');
+            const artifacts = [];
+            for (const filePath of files) {
+              const stat = fs.statSync(filePath);
+              if (!stat.isFile() || stat.size <= 0) throw new Error(`Invalid artifact: ${filePath}`);
+              const hash = crypto.createHash('sha256');
+              for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+              artifacts.push({ file: path.basename(filePath), size: stat.size, sha256: hash.digest('hex') });
+            }
+            const provenance = {
+              schema: 1,
+              channel: 'nightly-engineering',
+              published: false,
+              platform: process.env.PLATFORM,
+              version: process.env.VERSION,
+              source_repo: 'nowledge-co/mem',
+              source_sha: process.env.SOURCE_SHA,
+              tools_repo: process.env.TOOLS_REPO,
+              tools_sha: process.env.TOOLS_SHA,
+              run_id: String(process.env.RUN_ID),
+              run_attempt: Number(process.env.RUN_ATTEMPT),
+              artifacts,
+            };
+            fs.writeFileSync(process.env.PROVENANCE_OUT, JSON.stringify(provenance, null, 2) + '\n', 'utf8');
+          })().catch((err) => { console.error(err); process.exit(1); });
+          NODE
+
+      - name: Upload opt-in nightly artifact (macOS arm64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-desktop-macos-arm64-${{ needs.meta.outputs.source_sha_short }}
+          path: |
+            ${{ steps.locate.outputs.dmg }}
+            ${{ runner.temp }}/nightly-provenance-macos-arm64.json
           if-no-files-found: error
           retention-days: 7
 
@@ -1208,12 +1314,39 @@ jobs:
           echo "dmg=$OUT" >> "$GITHUB_OUTPUT"
 
       # A nightly builds main, which may hold unreleased work: keep it off
-      # the public repository's downloadable workflow artifacts.
+      # the standard RC/GA artifact buckets.
       - uses: actions/upload-artifact@v4
         if: needs.meta.outputs.is_nightly != 'true'
         with:
           name: macos-x86_64
           path: ${{ steps.locate.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write nightly artifact provenance (macOS x86_64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        shell: bash
+        env:
+          PLATFORM: macos-x86_64
+          ARTIFACT_FILE_1: ${{ steps.locate.outputs.dmg }}
+          ARTIFACT_FILE_2: ""
+          PROVENANCE_OUT: ${{ runner.temp }}/nightly-provenance-macos-x86_64.json
+          VERSION: ${{ needs.meta.outputs.version }}
+          SOURCE_SHA: ${{ needs.meta.outputs.source_ref }}
+          TOOLS_REPO: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: *write_nightly_provenance_script
+
+      - name: Upload opt-in nightly artifact (macOS x86_64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-desktop-macos-x86_64-${{ needs.meta.outputs.source_sha_short }}
+          path: |
+            ${{ steps.locate.outputs.dmg }}
+            ${{ runner.temp }}/nightly-provenance-macos-x86_64.json
           if-no-files-found: error
           retention-days: 7
 
@@ -1555,12 +1688,39 @@ jobs:
           "exe=$out" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       # A nightly builds main, which may hold unreleased work: keep it off
-      # the public repository's downloadable workflow artifacts.
+      # the standard RC/GA artifact buckets.
       - uses: actions/upload-artifact@v4
         if: needs.meta.outputs.is_nightly != 'true'
         with:
           name: windows-x86_64
           path: ${{ steps.locate.outputs.exe }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write nightly artifact provenance (Windows x86_64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        shell: bash
+        env:
+          PLATFORM: windows-x86_64
+          ARTIFACT_FILE_1: ${{ steps.locate.outputs.exe }}
+          ARTIFACT_FILE_2: ""
+          PROVENANCE_OUT: ${{ runner.temp }}/nightly-provenance-windows-x86_64.json
+          VERSION: ${{ needs.meta.outputs.version }}
+          SOURCE_SHA: ${{ needs.meta.outputs.source_ref }}
+          TOOLS_REPO: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: *write_nightly_provenance_script
+
+      - name: Upload opt-in nightly artifact (Windows x86_64)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-desktop-windows-x86_64-${{ needs.meta.outputs.source_sha_short }}
+          path: |
+            ${{ steps.locate.outputs.exe }}
+            ${{ runner.temp }}/nightly-provenance-windows-x86_64.json
           if-no-files-found: error
           retention-days: 7
 
@@ -1874,7 +2034,7 @@ jobs:
       - *smoke_packaged_backend
 
       # A nightly builds main, which may hold unreleased work: keep it off
-      # the public repository's downloadable workflow artifacts.
+      # the standard RC/GA artifact buckets.
       - uses: actions/upload-artifact@v4
         if: needs.meta.outputs.is_nightly != 'true'
         with:
@@ -1882,6 +2042,34 @@ jobs:
           path: |
             ${{ steps.locate.outputs.deb }}
             ${{ steps.locate.outputs.appimage }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write nightly artifact provenance (Linux deb/AppImage)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        shell: bash
+        env:
+          PLATFORM: linux-deb-appimage
+          ARTIFACT_FILE_1: ${{ steps.locate.outputs.deb }}
+          ARTIFACT_FILE_2: ${{ steps.locate.outputs.appimage }}
+          PROVENANCE_OUT: ${{ runner.temp }}/nightly-provenance-linux-deb-appimage.json
+          VERSION: ${{ needs.meta.outputs.version }}
+          SOURCE_SHA: ${{ needs.meta.outputs.source_ref }}
+          TOOLS_REPO: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: *write_nightly_provenance_script
+
+      - name: Upload opt-in nightly artifact (Linux deb/AppImage)
+        if: needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-desktop-linux-deb-appimage-${{ needs.meta.outputs.source_sha_short }}
+          path: |
+            ${{ steps.locate.outputs.deb }}
+            ${{ steps.locate.outputs.appimage }}
+            ${{ runner.temp }}/nightly-provenance-linux-deb-appimage.json
           if-no-files-found: error
           retention-days: 7
 
@@ -1939,6 +2127,33 @@ jobs:
         with:
           name: linux-rpm
           path: ${{ steps.rpm.outputs.rpm }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write nightly artifact provenance (Linux RPM)
+        if: steps.rpm.outcome == 'success' && needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        shell: bash
+        env:
+          PLATFORM: linux-rpm
+          ARTIFACT_FILE_1: ${{ steps.rpm.outputs.rpm }}
+          ARTIFACT_FILE_2: ""
+          PROVENANCE_OUT: ${{ runner.temp }}/nightly-provenance-linux-rpm.json
+          VERSION: ${{ needs.meta.outputs.version }}
+          SOURCE_SHA: ${{ needs.meta.outputs.source_ref }}
+          TOOLS_REPO: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: *write_nightly_provenance_script
+
+      - name: Upload opt-in nightly artifact (Linux RPM)
+        if: steps.rpm.outcome == 'success' && needs.meta.outputs.is_nightly == 'true' && needs.meta.outputs.retain_nightly_artifacts == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-desktop-linux-rpm-${{ needs.meta.outputs.source_sha_short }}
+          path: |
+            ${{ steps.rpm.outputs.rpm }}
+            ${{ runner.temp }}/nightly-provenance-linux-rpm.json
           if-no-files-found: error
           retention-days: 7
 
@@ -2922,7 +3137,7 @@ jobs:
       - build-macos-x86_64
       - build-windows
       - build-linux-deb-appimage
-    if: ${{ always() && inputs.tag == 'nightly' && inputs.windows_only != true && inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && inputs.tag == 'nightly' && inputs.windows_only != true && inputs.retain_nightly_artifacts != true && inputs.windows_runner_probe != true && inputs.windows_cache_benchmark != true && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
