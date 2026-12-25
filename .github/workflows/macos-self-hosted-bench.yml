@@ -36,7 +36,7 @@ on:
         type: boolean
         default: true
 
-# One runner: never run two benches at once (they would share the machine).
+# Serialize benchmark runs so separate dispatches do not compete for the pool.
 concurrency:
   group: macos-self-hosted-bench
   cancel-in-progress: false
