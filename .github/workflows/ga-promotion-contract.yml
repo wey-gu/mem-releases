@@ -8,6 +8,7 @@ on:
       - .github/workflows/release-docker.yml
       - .github/workflows/finish-ga-release.yml
       - .github/workflows/release-desktop.yml
+      - .github/workflows/release-nightly.yml
       - .github/workflows/release-shape-nightly.yml
       - .github/workflows/release-docker-updater.yml
       - .github/workflows/test-windows-bazel.yml
@@ -63,6 +64,11 @@ on:
       - scripts/test_verify_controlled_desktop_update.mjs
       - scripts/nightly-manifest.mjs
       - scripts/test_nightly_manifest.mjs
+      - scripts/nightly-release.mjs
+      - scripts/test_nightly_release.mjs
+      - scripts/qualify_nightly_package.py
+      - scripts/test_qualify_nightly_package.py
+      - scripts/test_nightly_workflow_contract.py
       - scripts/upload-draft-release-assets.mjs
       - scripts/test_upload_draft_release_assets.mjs
       - scripts/assert-fresh-r2-version.mjs
@@ -83,6 +89,7 @@ on:
       - .github/workflows/release-docker.yml
       - .github/workflows/finish-ga-release.yml
       - .github/workflows/release-desktop.yml
+      - .github/workflows/release-nightly.yml
       - .github/workflows/release-shape-nightly.yml
       - .github/workflows/release-docker-updater.yml
       - .github/workflows/test-windows-bazel.yml
@@ -138,6 +145,11 @@ on:
       - scripts/test_verify_controlled_desktop_update.mjs
       - scripts/nightly-manifest.mjs
       - scripts/test_nightly_manifest.mjs
+      - scripts/nightly-release.mjs
+      - scripts/test_nightly_release.mjs
+      - scripts/qualify_nightly_package.py
+      - scripts/test_qualify_nightly_package.py
+      - scripts/test_nightly_workflow_contract.py
       - scripts/upload-draft-release-assets.mjs
       - scripts/test_upload_draft_release_assets.mjs
       - scripts/assert-fresh-r2-version.mjs
@@ -181,7 +193,10 @@ jobs:
       - name: Check exact GA delivery gate
         run: node --test scripts/test_verify_ga_delivery.mjs scripts/test_publish_apt_landing.mjs scripts/test_verify_upgrade_pause.mjs scripts/test_desktop_upgrade_pause_worker.mjs scripts/test_prepare_desktop_pause.mjs scripts/test_open_apt_pause_route.mjs scripts/test_desktop_update_operator.mjs scripts/test_remove_desktop_pause_routes.mjs scripts/test_verify_controlled_desktop_update.mjs
       - name: Check Nightly manifest signing and delivery
-        run: node --test scripts/test_nightly_manifest.mjs
+        run: node --test scripts/test_nightly_manifest.mjs scripts/test_nightly_release.mjs
+      - name: Check Nightly workflow and qualification contracts
+        run: |
+          python3 -m unittest scripts/test_qualify_nightly_package.py scripts/test_nightly_workflow_contract.py
       - name: Check exact Desktop preview packages
         run: node --test scripts/test_prepare_desktop_preview.mjs
       - name: Check draft Release asset reconciliation
