@@ -1,11 +1,9 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-// The self-hosted Mac mini (M4, 10 cores, 16 GB) builds both macOS legs:
-// arm64 natively and x86_64 cross-compiled from Apple Silicon. Measured on
-// 0.10.104 (nowledge-co/mem#7108 P5): arm64 18 min vs 56 min on macos-15,
-// x86_64 30 min vs about 92 min on macos-15-intel. The two legs share the one
-// machine, so they run one after the other.
+// Both M4 runners build arm64 natively and x86_64 under cross-compilation.
+// Keep the original label for workflows pinned to older release tags.
+const MINI_NAMES = new Set(['mac-mini-m4', 'mac-mini-jp']);
 export const SELF_HOSTED = ['self-hosted', 'macOS', 'mac-mini-m4'];
 export const HOSTED = { arm64: ['macos-15'], x86_64: ['macos-15-intel'] };
 
@@ -19,11 +17,10 @@ export function selectRunner(mode, runners = []) {
   if (mode === 'hosted') return labels(false);
   if (mode === 'self-hosted') return labels(true);
   if (mode !== 'auto') throw new Error('Invalid macOS runner selection');
-  // Online is enough: a busy mini only means the other leg or a bench is
-  // running, and the job waits for it. An offline mini must never strand a
-  // release, so it falls back to GitHub-hosted.
-  return labels(runners.some(r => r.name === 'mac-mini-m4' && r.status === 'online' &&
-    r.labels?.some(l => l.name === 'mac-mini-m4')));
+  // GitHub assigns each leg to any idle matching runner. If both are busy,
+  // queue as before. A validation-only machine must not count as available.
+  return labels(runners.some(r => MINI_NAMES.has(r.name) && r.status === 'online' &&
+    SELF_HOSTED.every(required => r.labels?.some(l => l.name === required))));
 }
 
 export async function resolveRunner(mode, token, repository, fetcher = fetch) {

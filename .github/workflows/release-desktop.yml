@@ -98,7 +98,7 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: "macOS runners: auto uses the self-hosted Mac mini (both legs) when it is online, otherwise GitHub; hosted/self-hosted force a choice."
+        description: "macOS runners: auto uses the Mac mini pool when either runner is online, otherwise GitHub; hosted/self-hosted force a choice."
         required: false
         type: choice
         options: [auto, hosted, self-hosted]
@@ -219,10 +219,9 @@ jobs:
           done
 
 
-  # legs, arm64 natively and x86_64 cross-compiled from Apple Silicon; it was
-  # about three times faster than macos-15 / macos-15-intel. Unlike Windows,
-  # releases use it too. An offline mini, a missing inventory credential, or
-  # an API error falls back to GitHub-hosted, so it can never strand a release.
+  # Both Apple Silicon runners can build either leg. GitHub can assign them
+  # concurrently, or queue both on one machine when the other is offline.
+  # Auto falls back to hosted macOS if neither matches or inventory fails.
   select-macos-runner:
     if: ${{ inputs.windows_only != true }}
     runs-on: ubuntu-latest
@@ -257,7 +256,7 @@ jobs:
           repositories: mem-releases
           permission-administration: read
       - id: select
-        name: Prefer the online Mac mini; otherwise GitHub-hosted macOS
+        name: Prefer the Mac mini pool when available
         env:
           MACOS_RUNNER_MODE: ${{ steps.mode.outputs.mode }}
           RUNNER_INVENTORY_TOKEN: ${{ steps.inventory-token.outputs.token }}
