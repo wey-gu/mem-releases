@@ -1,0 +1,1222 @@
+# Isolated Desktop Nightly release workflow.
+#
+# Connects `nowledge-co/mem/infra/nightly/producer.mjs` with
+# `scripts/nightly-manifest.mjs`, `scripts/nightly-release.mjs`, and
+# `scripts/qualify_nightly_package.py` under strict role isolation:
+#
+#   prepare (controller env) -> 6-platform builders (no Nightly env)
+#     -> independent 6-platform qualification (no build/controller/signer creds)
+#     -> qualify (assembles compact manifest + approved digest)
+#     -> sign (isolated signer env, no candidate code, no producer/R2 creds)
+#     -> publish (controller env, verifies signature -> R2 inbox -> stage+publish
+#                 -> signed /latest readback -> 6-platform download verification)
+#
+# Boundaries:
+#   - Manual workflow_dispatch ONLY (no schedule, push, or repository_dispatch).
+#   - Dedicated concurrency group (`release-nightly-<environment>`).
+#   - Existing RC (`v*-rc*`), GA (`v*`), `release-desktop.yml`, Stable R2, APT,
+#     Stable updater, and GitHub Releases are completely untouched.
+#   - See docs/NIGHTLY_ACTIVATION.md for required GitHub Environments, secrets,
+#     and Cloudflare route activation gates.
+
+name: release-nightly
+run-name: release-nightly ${{ inputs.environment }} (${{ inputs.source_ref || 'main' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target Nightly authority environment (qualify staging before production)."
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      source_ref:
+        description: "nowledge-co/mem branch or 40-hex commit SHA (must be an ancestor of origin/main)."
+        required: false
+        type: string
+        default: main
+      publish:
+        description: "Sign and publish the qualified six-platform manifest to the selected Nightly authority (off = build and qualify only)."
+        required: false
+        type: boolean
+        default: false
+      macos_runner:
+        description: "macOS runners: auto prefers the online Mac mini, otherwise GitHub-hosted."
+        required: false
+        type: choice
+        options:
+          - auto
+          - hosted
+          - self-hosted
+        default: auto
+      windows_runner:
+        description: "Windows runner: hosted (default), auto, or self-hosted."
+        required: false
+        type: choice
+        options:
+          - hosted
+          - auto
+          - self-hosted
+        default: hosted
+
+concurrency:
+  group: release-nightly-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  select-windows-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      label: ${{ steps.select.outputs.label }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: mode
+        env:
+          MODE: ${{ inputs.windows_runner || 'hosted' }}
+          APP_CONFIGURED: ${{ secrets.RELEASE_APP_ID != '' && secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          {
+            echo "mode=$MODE"
+            echo "app_configured=$APP_CONFIGURED"
+          } >> "$GITHUB_OUTPUT"
+      - id: inventory-token
+        if: ${{ steps.mode.outputs.mode == 'auto' && steps.mode.outputs.app_configured == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: mem-releases
+          permission-administration: read
+      - id: select
+        name: Select Windows runner
+        env:
+          WINDOWS_RUNNER_MODE: ${{ steps.mode.outputs.mode }}
+          WINDOWS_RUNNER_RELEASE: "false"
+          RUNNER_INVENTORY_TOKEN: ${{ steps.inventory-token.outputs.token }}
+        run: node scripts/select-windows-runner.mjs
+
+  select-macos-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      arm64: ${{ steps.select.outputs.arm64 }}
+      x86_64: ${{ steps.select.outputs.x86_64 }}
+      self_hosted: ${{ steps.select.outputs.self_hosted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: mode
+        env:
+          MODE: ${{ inputs.macos_runner || 'auto' }}
+          APP_CONFIGURED: ${{ secrets.RELEASE_APP_ID != '' && secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          {
+            echo "mode=$MODE"
+            echo "app_configured=$APP_CONFIGURED"
+          } >> "$GITHUB_OUTPUT"
+      - id: inventory-token
+        if: ${{ steps.mode.outputs.mode == 'auto' && steps.mode.outputs.app_configured == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: mem-releases
+          permission-administration: read
+      - id: select
+        name: Select macOS runners
+        env:
+          MACOS_RUNNER_MODE: ${{ steps.mode.outputs.mode }}
+          RUNNER_INVENTORY_TOKEN: ${{ steps.inventory-token.outputs.token }}
+        run: node scripts/select-macos-runner.mjs
+
+  # -----------------------------------------------------------------------
+  # Stage 1: Protected controller prepares one immutable Nightly candidate.
+  # Receives ONLY producer controller credentials; NEVER receives manifest
+  # signing keys or R2 inbox write keys.
+  # -----------------------------------------------------------------------
+  prepare:
+    runs-on: ubuntu-22.04
+    environment: nightly-${{ inputs.environment }}-controller
+    timeout-minutes: 10
+    outputs:
+      nmem_release_source: ${{ steps.allocate.outputs.nmem_release_source }}
+      nmem_producer_epoch: ${{ steps.allocate.outputs.nmem_producer_epoch }}
+      nmem_release_channel: ${{ steps.allocate.outputs.nmem_release_channel }}
+      nmem_nightly_environment: ${{ steps.allocate.outputs.nmem_nightly_environment }}
+      nmem_nightly_origin: ${{ steps.allocate.outputs.nmem_nightly_origin }}
+      nmem_nightly_key: ${{ steps.allocate.outputs.nmem_nightly_key }}
+      nmem_nightly_version: ${{ steps.allocate.outputs.nmem_nightly_version }}
+      generation: ${{ steps.allocate.outputs.generation }}
+      allocated: ${{ steps.allocate.outputs.allocated }}
+      base: ${{ steps.allocate.outputs.base }}
+    steps:
+      - name: Checkout pinned release tools
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Checkout clean nowledge-co/mem with full main history
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          path: mem
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Allocate immutable Nightly candidate
+        id: allocate
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_CONTROL_URL: ${{ secrets.NMEM_CONTROL_URL }}
+          NMEM_PRODUCER_KEY_PEM: ${{ secrets.NMEM_PRODUCER_KEY_PEM }}
+          NIGHTLY_TOOLS_SHA: ${{ github.sha }}
+          NIGHTLY_RUN_ID: ${{ github.run_id }}
+          NIGHTLY_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$NMEM_NIGHTLY_ORIGIN" || -z "$NMEM_NIGHTLY_KEY" || -z "$NMEM_CONTROL_URL" || -z "$NMEM_PRODUCER_KEY_PEM" ]]; then
+            echo "::error::Missing required Nightly controller configuration in environment nightly-${NMEM_NIGHTLY_ENVIRONMENT}-controller. See docs/NIGHTLY_ACTIVATION.md."
+            exit 1
+          fi
+          SOURCE_SHA="$(git -C mem rev-parse HEAD)"
+          BASE_VERSION="$(jq -r .version mem/nowledge-graph/package.json)"
+          KEY_FILE="$RUNNER_TEMP/producer-key.pem"
+          umask 077
+          printf '%s\n' "$NMEM_PRODUCER_KEY_PEM" > "$KEY_FILE"
+          export NMEM_PRODUCER_KEY_FILE="$KEY_FILE"
+          export NIGHTLY_SOURCE_SHA="$SOURCE_SHA"
+          export NIGHTLY_BASE_VERSION="$BASE_VERSION"
+
+          node scripts/nightly-release.mjs prepare-input "$RUNNER_TEMP/prepare-input.json"
+          (
+            cd mem
+            node infra/nightly/producer.mjs prepare "$RUNNER_TEMP/prepare-input.json" > "$RUNNER_TEMP/candidate.json"
+            node infra/nightly/producer.mjs env "$RUNNER_TEMP/candidate.json" > "$RUNNER_TEMP/candidate-env.json"
+          )
+          node scripts/nightly-release.mjs export-env \
+            "$RUNNER_TEMP/candidate.json" \
+            "$RUNNER_TEMP/candidate-env.json" \
+            "$GITHUB_OUTPUT"
+
+          {
+            echo "### Nightly candidate allocated (${NMEM_NIGHTLY_ENVIRONMENT})"
+            echo "- Source: \`nowledge-co/mem@${SOURCE_SHA}\`"
+            echo "- Tools: \`${GITHUB_REPOSITORY}@${GITHUB_SHA}\`"
+            echo "- Version: \`$(jq -r .version "$RUNNER_TEMP/candidate.json")\`"
+            echo "- Generation: \`$(jq -r .generation "$RUNNER_TEMP/candidate.json")\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove producer request key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/producer-key.pem"
+
+      - name: Retain immutable candidate receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-candidate
+          path: ${{ runner.temp }}/candidate.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # -----------------------------------------------------------------------
+  # Stage 2: Six-platform native builds.
+  # No Nightly GitHub Environment: builders receive ONLY the seven public
+  # build env vars emitted by `producer.mjs env` and never see controller,
+  # signer, or R2 inbox credentials. NMEM_DESKTOP_RC_VERSION stays empty.
+  # -----------------------------------------------------------------------
+  build-macos-arm64:
+    needs: [prepare, select-macos-runner]
+    runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.arm64) }}
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      SOURCE_REF: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_DESKTOP_RC_VERSION: ""
+      NMEM_RELEASE_SOURCE: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_PRODUCER_EPOCH: ${{ needs.prepare.outputs.nmem_producer_epoch }}
+      NMEM_RELEASE_CHANNEL: ${{ needs.prepare.outputs.nmem_release_channel }}
+      NMEM_NIGHTLY_ENVIRONMENT: ${{ needs.prepare.outputs.nmem_nightly_environment }}
+      NMEM_NIGHTLY_ORIGIN: ${{ needs.prepare.outputs.nmem_nightly_origin }}
+      NMEM_NIGHTLY_KEY: ${{ needs.prepare.outputs.nmem_nightly_key }}
+      NMEM_NIGHTLY_VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      NMEM_DESKTOP_PARALLEL_CLI: ${{ needs.select-macos-runner.outputs.self_hosted == 'true' && 'auto' || '0' }}
+    steps:
+      - &restore_self_hosted_workspace_write
+        name: Restore owner write on the self-hosted workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [[ -d "$GITHUB_WORKSPACE" ]]; then
+            chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
+          fi
+          find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'nmem-release-smoke.*' -mmin +60 \
+            -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
+
+      - name: Checkout private source (nowledge-co/mem)
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_REF }}
+          submodules: false
+          persist-credentials: false
+
+      - &resolve_hawdb_dependency
+        name: Resolve HawDB dependency
+        id: desktop_dependency
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLS_REPOSITORY: ${{ github.repository }}
+          TOOLS_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          resolver="$RUNNER_TEMP/resolve-desktop-dependency.sh"
+          gh api --header 'Accept: application/vnd.github.raw+json' \
+            "repos/$TOOLS_REPOSITORY/contents/scripts/resolve-desktop-dependency.sh?ref=$TOOLS_SHA" \
+            > "$resolver"
+          bash "$resolver" "$PWD" "$(git rev-parse HEAD)"
+
+      - &checkout_hawdb_dependency
+        name: Checkout HawDB dependency
+        if: steps.desktop_dependency.outputs.sha != ''
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/hawdb
+          ref: ${{ steps.desktop_dependency.outputs.sha }}
+          path: hawdb
+          persist-credentials: false
+
+      - &setup_desktop_python
+        name: Set up Desktop build Python
+        if: steps.desktop_dependency.outputs.mode != '' && runner.environment != 'self-hosted'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Pin default toolchain
+        run: |
+          set -euo pipefail
+          rustup default "$RUSTUP_TOOLCHAIN"
+          rustup show
+
+      - name: Initialize Rust path dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/nmem-pdfium-cache" >> "$GITHUB_ENV"
+          git -c submodule.upstream_forks/ladybug.url=https://github.com/wey-gu/ladybug.git \
+              -c submodule.upstream_forks/rig.url=https://github.com/wey-gu/rig.git \
+              submodule update --init --depth 1 upstream_forks/ladybug upstream_forks/rig
+          rm -rf upstream_forks/ladybug/extension/*/build
+
+      - &setup_sccache
+        name: Setup sccache
+        id: setup_sccache
+        if: runner.environment != 'self-hosted' || runner.os == 'macOS'
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: "v0.20.0"
+      - &point_sccache_r2
+        name: Point sccache at R2
+        if: runner.environment != 'self-hosted' || runner.os == 'macOS'
+        shell: bash
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_KEY: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          if ! sccache --version; then
+            echo "::warning title=sccache unavailable::building without compile cache."
+            exit 0
+          fi
+          {
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "RUSTC_WRAPPER=sccache"
+            echo "CMAKE_C_COMPILER_LAUNCHER=sccache"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
+            echo "SCCACHE_GHA_ENABLED=false"
+            echo "SCCACHE_BUCKET=nowledge-mem-sccache"
+            echo "SCCACHE_REGION=auto"
+            echo "SCCACHE_ENDPOINT=https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
+            echo "AWS_ACCESS_KEY_ID=${R2_KEY}"
+            echo "AWS_SECRET_ACCESS_KEY=${R2_SECRET}"
+          } >> "$GITHUB_ENV"
+
+      - &import_apple_cert
+        name: Import code-signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          CERT_P12="$RUNNER_TEMP/apple_cert.p12"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
+          KEYCHAIN="$RUNNER_TEMP/build.keychain"
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT_P12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # Pinned Developer ID G2 intermediate (required on self-hosted Mac mini).
+          G2="$RUNNER_TEMP/DeveloperIDG2CA.pem"
+          cat > "$G2" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEPjCCAyagAwIBAgIUf7QAP82XSXrLg02SpIp4c8KEXUMwDQYJKoZIhvcNAQEL
+          BQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxlIEluYy4xJjAkBgNVBAsT
+          HUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRYwFAYDVQQDEw1BcHBsZSBS
+          b290IENBMB4XDTIxMDkyMjE4NTUxMFoXDTMxMDkxNzAwMDAwMFowXjEtMCsGA1UE
+          AwwkRGV2ZWxvcGVyIElEIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MQswCQYDVQQL
+          DAJHMjETMBEGA1UECgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwggEiMA0GCSqG
+          SIb3DQEBAQUAA4IBDwAwggEKAoIBAQDTLJVoIVSRir9lccIYTvbNDeGRKHXXA7qV
+          H9MSmVJE3oBGZ/wpiwCFiIowh01Mbkq0x+UC49djTKrM6uzbQi+RfSXpX6RLKlRv
+          F6wwnykoNKR/j+V4410jKiFG0InDX/hql51xGxiosgzJAwo1sgKnLfWz3BuDxSch
+          QHKm5zd2Mee7Br90svZwrEysLc3JXkWLz/sI5mLVQJW1N1zMGw7h79yl5Y3JULdA
+          nwojJUVAj5Rne+CU6jnTeKU00cLL4DN/LrYsw+Um1SXOqo0qd/yeFJaX4PVfLvLo
+          p3GnO6OZTHoio03vcBHV1oaBgvFnM5MzWkCxksSqc5YdxFz/4es3AgMBAAGjge8w
+          gewwEgYDVR0TAQH/BAgwBgEB/wIBADAfBgNVHSMEGDAWgBQr0GlHlHYJ/vRrjS5A
+          pvdHTX8IXjBEBggrBgEFBQcBAQQ4MDYwNAYIKwYBBQUHMAGGKGh0dHA6Ly9vY3Nw
+          LmFwcGxlLmNvbS9vY3NwMDMtYXBwbGVyb290Y2EwLgYDVR0fBCcwJTAjoCGgH4Yd
+          aHR0cDovL2NybC5hcHBsZS5jb20vcm9vdC5jcmwwHQYDVR0OBBYEFPg6DGkRduDt
+          rNHrpln6N9XEVbAeMA4GA1UdDwEB/wQEAwIBBjAQBgoqhkiG92NkBgIGBAIFADAN
+          BgkqhkiG9w0BAQsFAAOCAQEAwf1DClm/8bG3QxBa1hgyMBRWJuERSGMraXKXSB+O
+          W8peJhX7dCOAM1QzGaEihlrYuEtpqqfOlpbCCsc1atBvzoppg2JtSjn1/oNN16LU
+          iB/tiMAP+PkzHrQQt8JcETdENwSwpESdjGgNe30dfsy1k/DWbz0VeoCldNPhj33S
+          iOgxp5jFH9/iglmugIFgRhbsnrmKQKobKuFhhgqMcA/ZSizsTKIFEdZ5jKVjJSEj
+          Am+TW1pXoddFbd/M93+fX9vH7WSnb0Qvb009eHgKVrQ71zrIK2Wik+rbWOqO1LnE
+          wDD8MhpNupIMJDmYgjqgmd7n5OS8DryFr1qrXND828wQww==
+          -----END CERTIFICATE-----
+          PEM
+          G2_SHA256="$(openssl x509 -in "$G2" -noout -fingerprint -sha256 | cut -d= -f2)"
+          if [[ "$G2_SHA256" != "F1:6C:D3:C5:4C:7F:83:CE:A4:BF:1A:3E:6A:08:19:C8:AA:A8:E4:A1:52:8F:D1:44:71:5F:35:06:43:D2:DF:3A" ]]; then
+            echo "::error::Developer ID G2 intermediate fingerprint mismatch: $G2_SHA256"
+            exit 1
+          fi
+          security add-certificates -k "$KEYCHAIN" "$G2"
+          others=()
+          while IFS= read -r k; do
+            k="${k#"${k%%[![:space:]]*}"}"; k="${k#\"}"; k="${k%\"}"
+            if [[ -n "$k" && "$k" != "$KEYCHAIN" ]]; then others+=("$k"); fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" ${others[@]+"${others[@]}"}
+          rm -f "$CERT_P12"
+
+      - name: Install pnpm deps
+        working-directory: nowledge-graph
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Install deterministic DMG layout tool
+        working-directory: nowledge-graph
+        run: python3 -m pip install --disable-pip-version-check --no-input --requirement scripts/requirements-dmg-layout.txt
+
+      - name: Use Xcode 16+
+        run: |
+          newest=$(ls -d /Applications/Xcode_1[6-9]*.app /Applications/Xcode_2*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
+          echo "DEVELOPER_DIR=$(xcode-select -p)"; cc --version
+
+      - name: Install Rust backend build toolchain (macOS)
+        if: runner.environment != 'self-hosted'
+        run: brew install cmake ninja protobuf
+
+      - name: Set up Bazel
+        if: runner.environment != 'self-hosted'
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+
+      - name: Build Nightly (macOS arm64, signed, notarized)
+        working-directory: nowledge-graph
+        run: |
+          set -euo pipefail
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          rm -rf python-standalone rust-backend
+          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries
+          ./scripts/build-macos.sh --arch arm64 --skip-python
+
+      - name: Locate + rename DMG
+        id: locate
+        working-directory: nowledge-graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG="$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -print -quit)"
+          [[ -n "$DMG" && -f "$DMG" ]] || { echo "::error::No DMG produced"; exit 1; }
+          OUT="$RUNNER_TEMP/Nowledge Mem_${VERSION}_aarch64.dmg"
+          mv -f "$DMG" "$OUT"
+          echo "dmg=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Nightly build artifact (mac)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-mac
+          path: ${{ steps.locate.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - &remove_apple_keychain
+        name: Remove the signing keychain
+        if: always()
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain"
+          others=()
+          while IFS= read -r k; do
+            k="${k#"${k%%[![:space:]]*}"}"; k="${k#\"}"; k="${k%\"}"
+            if [[ -n "$k" && "$k" != "$KEYCHAIN" ]]; then others+=("$k"); fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s ${others[@]+"${others[@]}"}
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/apple_cert.p12"
+
+  build-macos-x86_64:
+    needs: [prepare, select-macos-runner]
+    runs-on: ${{ fromJSON(needs.select-macos-runner.outputs.x86_64) }}
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      SOURCE_REF: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_DESKTOP_RC_VERSION: ""
+      NMEM_RELEASE_SOURCE: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_PRODUCER_EPOCH: ${{ needs.prepare.outputs.nmem_producer_epoch }}
+      NMEM_RELEASE_CHANNEL: ${{ needs.prepare.outputs.nmem_release_channel }}
+      NMEM_NIGHTLY_ENVIRONMENT: ${{ needs.prepare.outputs.nmem_nightly_environment }}
+      NMEM_NIGHTLY_ORIGIN: ${{ needs.prepare.outputs.nmem_nightly_origin }}
+      NMEM_NIGHTLY_KEY: ${{ needs.prepare.outputs.nmem_nightly_key }}
+      NMEM_NIGHTLY_VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - *restore_self_hosted_workspace_write
+      - name: Checkout private source (nowledge-co/mem)
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_REF }}
+          submodules: false
+          persist-credentials: false
+      - *resolve_hawdb_dependency
+      - *checkout_hawdb_dependency
+      - *setup_desktop_python
+      - name: Install Rosetta 2
+        run: softwareupdate --install-rosetta --agree-to-license || true
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+        with:
+          targets: x86_64-apple-darwin
+      - name: Initialize Rust path dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/nmem-pdfium-cache" >> "$GITHUB_ENV"
+          git -c submodule.upstream_forks/ladybug.url=https://github.com/wey-gu/ladybug.git \
+              -c submodule.upstream_forks/rig.url=https://github.com/wey-gu/rig.git \
+              submodule update --init --depth 1 upstream_forks/ladybug upstream_forks/rig
+          rm -rf upstream_forks/ladybug/extension/*/build
+      - *setup_sccache
+      - *point_sccache_r2
+      - *import_apple_cert
+      - name: Install pnpm deps
+        working-directory: nowledge-graph
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Install deterministic DMG layout tool
+        working-directory: nowledge-graph
+        run: python3 -m pip install --disable-pip-version-check --no-input --requirement scripts/requirements-dmg-layout.txt
+      - name: Use Xcode 16+
+        run: |
+          newest=$(ls -d /Applications/Xcode_1[6-9]*.app /Applications/Xcode_2*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
+          echo "DEVELOPER_DIR=$(xcode-select -p)"; cc --version
+      - name: Install Rust backend build toolchain (macOS)
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" != self-hosted ]]; then brew install cmake ninja protobuf; fi
+          rustup target add x86_64-apple-darwin
+      - name: Set up Bazel
+        if: runner.environment != 'self-hosted'
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+      - name: Build Nightly (macOS x86_64, signed, notarized)
+        working-directory: nowledge-graph
+        run: |
+          set -euo pipefail
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          rm -rf python-standalone rust-backend
+          bazel_flag=--bazel-public-binaries
+          if [[ "$(uname -m)" == arm64 ]]; then bazel_flag=; fi
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-apple-darwin ${bazel_flag:+"$bazel_flag"}
+          ./scripts/build-macos.sh --arch x86_64 --skip-python
+      - name: Locate + rename DMG
+        id: locate
+        working-directory: nowledge-graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG="$(find src-tauri/target/x86_64-apple-darwin/release/bundle/dmg -name '*.dmg' -print -quit)"
+          [[ -n "$DMG" && -f "$DMG" ]] || { echo "::error::No DMG produced"; exit 1; }
+          OUT="$RUNNER_TEMP/Nowledge Mem_${VERSION}_x64.dmg"
+          mv -f "$DMG" "$OUT"
+          echo "dmg=$OUT" >> "$GITHUB_OUTPUT"
+      - name: Upload Nightly build artifact (mac_intel)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-mac_intel
+          path: ${{ steps.locate.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 7
+      - *remove_apple_keychain
+
+  build-windows:
+    needs: [prepare, select-windows-runner]
+    runs-on: ${{ needs.select-windows-runner.outputs.label }}
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      SOURCE_REF: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_DESKTOP_RC_VERSION: ""
+      NMEM_RELEASE_SOURCE: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_PRODUCER_EPOCH: ${{ needs.prepare.outputs.nmem_producer_epoch }}
+      NMEM_RELEASE_CHANNEL: ${{ needs.prepare.outputs.nmem_release_channel }}
+      NMEM_NIGHTLY_ENVIRONMENT: ${{ needs.prepare.outputs.nmem_nightly_environment }}
+      NMEM_NIGHTLY_ORIGIN: ${{ needs.prepare.outputs.nmem_nightly_origin }}
+      NMEM_NIGHTLY_KEY: ${{ needs.prepare.outputs.nmem_nightly_key }}
+      NMEM_NIGHTLY_VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      LINK: /Brepro
+    steps:
+      - name: Preserve LF source bytes on Windows
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - name: Checkout private source (nowledge-co/mem)
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_REF }}
+          submodules: false
+          persist-credentials: false
+      - *resolve_hawdb_dependency
+      - *checkout_hawdb_dependency
+      - *setup_desktop_python
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Initialize Rust path dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/nmem-pdfium-cache" >> "$GITHUB_ENV"
+          scripts/init-release-rust-submodules.sh --init-https
+      - uses: ilammy/setup-nasm@v1
+        if: runner.environment != 'self-hosted'
+      - *setup_sccache
+      - *point_sccache_r2
+      - name: Install pnpm deps
+        working-directory: nowledge-graph
+        shell: pwsh
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Install protoc
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
+        with:
+          version: "26.x"
+          repo-token: ${{ github.token }}
+      - name: Verify Rust backend build toolchain (Windows)
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
+          $protoc = (Get-Command protoc -ErrorAction Stop).Source
+          "PROTOC=$protoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build Rust backend bundle (Windows)
+        working-directory: nowledge-graph
+        shell: pwsh
+        run: .\scripts\build-rust-bundle.ps1 -Channel production -Target x86_64-pc-windows-msvc
+      - name: Build Tauri (NSIS)
+        working-directory: nowledge-graph
+        shell: pwsh
+        run: npm run tauri:build:windows
+      - name: Locate + rename installer
+        id: locate
+        working-directory: nowledge-graph
+        shell: pwsh
+        run: |
+          $bundleRoot = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR "release/bundle/nsis" } else { "src-tauri/target/release/bundle/nsis" }
+          $exe = Get-ChildItem -Path $bundleRoot -Filter *.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { Write-Error "::error::No NSIS installer produced"; exit 1 }
+          $out = Join-Path $env:RUNNER_TEMP "Nowledge Mem_${env:VERSION}_x64-setup.exe"
+          Move-Item -Force $exe.FullName $out
+          "exe=$out" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Upload Nightly build artifact (win)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-win
+          path: ${{ steps.locate.outputs.exe }}
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+      SOURCE_REF: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_DESKTOP_RC_VERSION: ""
+      NMEM_RELEASE_SOURCE: ${{ needs.prepare.outputs.nmem_release_source }}
+      NMEM_PRODUCER_EPOCH: ${{ needs.prepare.outputs.nmem_producer_epoch }}
+      NMEM_RELEASE_CHANNEL: ${{ needs.prepare.outputs.nmem_release_channel }}
+      NMEM_NIGHTLY_ENVIRONMENT: ${{ needs.prepare.outputs.nmem_nightly_environment }}
+      NMEM_NIGHTLY_ORIGIN: ${{ needs.prepare.outputs.nmem_nightly_origin }}
+      NMEM_NIGHTLY_KEY: ${{ needs.prepare.outputs.nmem_nightly_key }}
+      NMEM_NIGHTLY_VERSION: ${{ needs.prepare.outputs.nmem_nightly_version }}
+    steps:
+      - name: Checkout private source (nowledge-co/mem)
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_REF }}
+          submodules: false
+          persist-credentials: false
+      - *resolve_hawdb_dependency
+      - *checkout_hawdb_dependency
+      - *setup_desktop_python
+      - name: Checkout public Linux builder tooling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: release-tools
+          sparse-checkout: scripts/prepare_docker_builder.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Admit hosted Linux builder resources
+        run: python3 release-tools/scripts/prepare_docker_builder.py --receipt "$RUNNER_TEMP/linux-builder-prepared.json"
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libssl-dev libgtk-3-dev \
+            librsvg2-dev libayatana-appindicator3-dev libxdo-dev \
+            patchelf zstd build-essential curl wget file \
+            libfuse2 cmake clang libclang-dev pkg-config protobuf-compiler \
+            gcc-12 g++-12 lld rpm cpio
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
+          sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 100
+          sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 100
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+      - name: Initialize Rust path dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/nmem-pdfium-cache" >> "$GITHUB_ENV"
+          git -c submodule.upstream_forks/ladybug.url=https://github.com/wey-gu/ladybug.git \
+              -c submodule.upstream_forks/rig.url=https://github.com/wey-gu/rig.git \
+              submodule update --init --depth 1 upstream_forks/ladybug upstream_forks/rig
+      - *setup_sccache
+      - *point_sccache_r2
+      - name: Install pnpm deps
+        working-directory: nowledge-graph
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+      - name: Build Rust backend bundle (Linux x86_64)
+        working-directory: nowledge-graph
+        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries
+      - name: Build .deb + .AppImage + .rpm (Tauri native)
+        id: locate
+        working-directory: nowledge-graph
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          umask 022
+          chmod -R a+rX rust-backend src-tauri/target/release/bundle 2>/dev/null || true
+          ./scripts/build-linux-packages.sh --deb
+          APPDIR="$RUNNER_TEMP/AppDir"
+          rm -rf "$APPDIR"; mkdir -p "$APPDIR"
+          DEB="$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
+          dpkg-deb -x "$DEB" "$APPDIR"
+          EXE="$(find "$APPDIR/usr/bin" -maxdepth 1 -type f -perm -u+x | head -1)"
+          ln -sf "usr/bin/$(basename "$EXE")" "$APPDIR/AppRun"
+          cp "$(find "$APPDIR/usr/share/applications" -maxdepth 1 -name '*.desktop' | head -1)" "$APPDIR/"
+          cp "$(find "$APPDIR/usr/share/icons/hicolor/128x128/apps" -maxdepth 1 -name '*.png' | head -1)" "$APPDIR/"
+          chmod -R a+rX "$APPDIR"
+          TOOL="$RUNNER_TEMP/appimagetool"
+          curl -fsSL --retry 3 -o "$TOOL" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$TOOL"
+          mkdir -p src-tauri/target/release/bundle/appimage
+          ARCH=x86_64 "$TOOL" "$APPDIR" "src-tauri/target/release/bundle/appimage/Nowledge Mem_${VERSION}_amd64.AppImage"
+          OUT_DEB="$RUNNER_TEMP/Nowledge Mem_${VERSION}_amd64.deb"
+          OUT_APP="$RUNNER_TEMP/Nowledge Mem_${VERSION}_amd64.AppImage"
+          mv -f "$DEB" "$OUT_DEB"
+          mv -f "src-tauri/target/release/bundle/appimage/Nowledge Mem_${VERSION}_amd64.AppImage" "$OUT_APP"
+          ./scripts/verify-linux-package.sh "$OUT_DEB"
+          ./scripts/verify-linux-package.sh "$OUT_APP"
+
+          RPM_DIR=src-tauri/target/release/bundle/rpm
+          rm -rf "$RPM_DIR"
+          pnpm run tauri bundle --bundles rpm \
+            --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"none","level":null}}}}}'
+          mapfile -t rpms < <(find "$RPM_DIR" -name '*.rpm' -type f)
+          [[ "${#rpms[@]}" == "1" ]] || { echo "::error::Expected exactly one .rpm"; exit 1; }
+          OUT_RPM="$RUNNER_TEMP/$(basename "${rpms[0]}")"
+          mv -f "${rpms[0]}" "$OUT_RPM"
+          ./scripts/verify-linux-package.sh "$OUT_RPM"
+          {
+            echo "deb=$OUT_DEB"
+            echo "appimage=$OUT_APP"
+            echo "rpm=$OUT_RPM"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Nightly build artifact (linux-deb)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-linux-deb
+          path: ${{ steps.locate.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Nightly build artifact (linux-appimage)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-linux-appimage
+          path: ${{ steps.locate.outputs.appimage }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Nightly build artifact (linux-rpm)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-build-linux-rpm
+          path: ${{ steps.locate.outputs.rpm }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # -----------------------------------------------------------------------
+  # Stage 3: Independent six-platform qualification on disposable runners.
+  # Receives NO build, controller, signer, or R2 credentials.
+  # -----------------------------------------------------------------------
+  qualify-platform:
+    needs: [prepare, build-macos-arm64, build-macos-x86_64, build-windows, build-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            runner: macos-15
+            extension: dmg
+          - platform: mac_intel
+            runner: macos-15-intel
+            extension: dmg
+          - platform: win
+            runner: windows-2022
+            extension: exe
+          - platform: linux-deb
+            runner: ubuntu-22.04
+            extension: deb
+          - platform: linux-appimage
+            runner: ubuntu-22.04
+            extension: AppImage
+          - platform: linux-rpm
+            runner: ubuntu-22.04
+            extension: rpm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-build-${{ matrix.platform }}
+          path: packages
+      - name: Select package
+        id: pkg
+        shell: bash
+        env:
+          PACKAGE_EXTENSION: ${{ matrix.extension }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          matches = list(Path('packages').rglob('*.' + os.environ['PACKAGE_EXTENSION']))
+          assert len(matches) == 1, matches
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"path={matches[0].resolve()}\n")
+          PY
+      - name: Install Linux runtime dependencies and DEB
+        if: matrix.platform == 'linux-deb' || matrix.platform == 'linux-appimage'
+        env:
+          PACKAGE: ${{ steps.pkg.outputs.path }}
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 scripts/install_desktop_version_runtime.py \
+            --platform "${{ matrix.platform }}" --package "$PACKAGE"
+      - name: Install Linux RPM on disposable runner
+        if: matrix.platform == 'linux-rpm'
+        env:
+          PACKAGE: ${{ steps.pkg.outputs.path }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          sudo rpm -i --nodeps "$PACKAGE"
+      - name: Install Windows NSIS package
+        if: matrix.platform == 'win'
+        id: win_install
+        shell: bash
+        env:
+          PACKAGE: ${{ steps.pkg.outputs.path }}
+        run: |
+          python - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          root = Path(os.environ['LOCALAPPDATA']) / 'nightly-qualify-install'
+          root.mkdir(parents=True, exist_ok=True)
+          subprocess.run([os.environ['PACKAGE'], '/S', f'/D={root}'], check=True, timeout=180)
+          exes = [p for p in root.glob('*.exe') if 'uninstall' not in p.name.lower()]
+          assert len(exes) == 1, exes
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"app={exes[0].resolve()}\n")
+          PY
+      - name: Independently qualify Nightly package
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PACKAGE: ${{ steps.pkg.outputs.path }}
+          WIN_APP: ${{ steps.win_install.outputs.app }}
+        run: |
+          set -euo pipefail
+          app_args=()
+          if [[ "$PLATFORM" == "win" ]]; then
+            app_args=(--app "$WIN_APP")
+          elif [[ "$PLATFORM" == "linux-deb" || "$PLATFORM" == "linux-rpm" ]]; then
+            app_args=(--app /usr/bin/nowledge-mem)
+          fi
+          python scripts/qualify_nightly_package.py \
+            --candidate candidate/candidate.json \
+            --platform "$PLATFORM" \
+            --package "$PACKAGE" \
+            "${app_args[@]}" \
+            --work "$RUNNER_TEMP/qualify-$PLATFORM" \
+            --receipt "$RUNNER_TEMP/receipt-$PLATFORM.json"
+      - name: Upload independent platform qualification receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-receipt-${{ matrix.platform }}
+          path: ${{ runner.temp }}/receipt-${{ matrix.platform }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # -----------------------------------------------------------------------
+  # Stage 4: Aggregate six-platform receipts and compute approved digest.
+  # Produces compact manifest JSON via `producer.mjs qualify`.
+  # -----------------------------------------------------------------------
+  qualify:
+    needs: [prepare, qualify-platform]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      approved_manifest_sha256: ${{ steps.qualify.outputs.approved_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Checkout infra/nightly verifier from pinned source
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ needs.prepare.outputs.nmem_release_source }}
+          path: mem
+          sparse-checkout: infra/nightly
+          sparse-checkout-cone-mode: false
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-build-*
+          path: raw-packages
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-receipt-*
+          path: receipts
+          merge-multiple: true
+      - name: Qualify six-platform manifest and compute approval digest
+        id: qualify
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ needs.prepare.outputs.nmem_nightly_environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ needs.prepare.outputs.nmem_nightly_origin }}
+          NMEM_NIGHTLY_KEY: ${{ needs.prepare.outputs.nmem_nightly_key }}
+        run: |
+          set -euo pipefail
+          mkdir -p packages
+          for p in mac mac_intel win linux-appimage linux-deb linux-rpm; do
+            mv "raw-packages/nightly-build-$p" "packages/$p"
+          done
+          node scripts/nightly-release.mjs assemble-receipts \
+            candidate/candidate.json receipts packages "$RUNNER_TEMP/receipts.json"
+          node mem/infra/nightly/producer.mjs qualify \
+            candidate/candidate.json "$RUNNER_TEMP/receipts.json" > "$RUNNER_TEMP/manifest.json"
+          DIGEST="$(node scripts/nightly-release.mjs digest "$RUNNER_TEMP/manifest.json")"
+          echo "approved_manifest_sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Nightly qualification passed"
+            echo "- Approved manifest SHA-256: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload qualified Nightly manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-qualified-manifest
+          path: ${{ runner.temp }}/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # -----------------------------------------------------------------------
+  # Stage 5: Isolated signer.
+  # Runs ONLY when inputs.publish == true. Never checks out candidate source,
+  # never receives producer controller credentials or R2 credentials.
+  # -----------------------------------------------------------------------
+  sign:
+    needs: [qualify]
+    if: ${{ inputs.publish == true }}
+    runs-on: ubuntu-22.04
+    environment: nightly-${{ inputs.environment }}-signer
+    timeout-minutes: 5
+    steps:
+      - name: Checkout pinned release tools only
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-qualified-manifest
+          path: manifest
+      - name: Sign approved Nightly manifest
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
+          NMEM_NIGHTLY_SIGNING_KEY_PEM: ${{ secrets.NMEM_NIGHTLY_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$NMEM_NIGHTLY_ORIGIN" || -z "$NMEM_NIGHTLY_KEY" || -z "$NMEM_NIGHTLY_SIGNING_KEY_PEM" ]]; then
+            echo "::error::Missing required Nightly signer configuration in environment nightly-${NMEM_NIGHTLY_ENVIRONMENT}-signer. See docs/NIGHTLY_ACTIVATION.md."
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/signing-key.pem"
+          umask 077
+          printf '%s\n' "$NMEM_NIGHTLY_SIGNING_KEY_PEM" > "$KEY_FILE"
+          export NMEM_NIGHTLY_SIGNING_KEY_FILE="$KEY_FILE"
+          node scripts/nightly-manifest.mjs sign manifest/manifest.json > "$RUNNER_TEMP/signature.base64"
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/signing-key.pem"
+      - name: Upload detached manifest signature
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-signature
+          path: ${{ runner.temp }}/signature.base64
+          if-no-files-found: error
+          retention-days: 7
+
+  # -----------------------------------------------------------------------
+  # Stage 6: Protected controller verifies signature, uploads verified bytes
+  # to the dedicated Nightly R2 inbox, publishes via private controller,
+  # and proves signed /latest + 6-platform download readback.
+  # Never receives manifest signing keys or Stable R2/APT credentials.
+  # -----------------------------------------------------------------------
+  publish:
+    needs: [prepare, qualify, sign]
+    if: ${{ inputs.publish == true }}
+    runs-on: ubuntu-22.04
+    environment: nightly-${{ inputs.environment }}-controller
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pinned release tools
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install R2 inbox upload dependency
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Checkout infra/nightly publisher from pinned source
+        uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          ref: ${{ needs.prepare.outputs.nmem_release_source }}
+          path: mem
+          sparse-checkout: infra/nightly
+          sparse-checkout-cone-mode: false
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-qualified-manifest
+          path: manifest
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-signature
+          path: signature
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-build-*
+          path: raw-packages
+      - name: Verify detached signature before any remote write
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          node scripts/nightly-manifest.mjs verify manifest/manifest.json signature/signature.base64
+      - name: Upload verified six-platform packages to Nightly R2 inbox
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NIGHTLY_INBOX_R2_BUCKET: ${{ vars.NIGHTLY_INBOX_R2_BUCKET }}
+          NIGHTLY_INBOX_R2_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_INBOX_R2_ACCESS_KEY_ID }}
+          NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p packages
+          for p in mac mac_intel win linux-appimage linux-deb linux-rpm; do
+            mv "raw-packages/nightly-build-$p" "packages/$p"
+          done
+          node scripts/nightly-release.mjs upload-inbox manifest/manifest.json packages
+      - name: Stage and publish manifest via private Nightly controller
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_CONTROL_URL: ${{ secrets.NMEM_CONTROL_URL }}
+          NMEM_PRODUCER_KEY_PEM: ${{ secrets.NMEM_PRODUCER_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          KEY_FILE="$RUNNER_TEMP/producer-key.pem"
+          umask 077
+          printf '%s\n' "$NMEM_PRODUCER_KEY_PEM" > "$KEY_FILE"
+          export NMEM_PRODUCER_KEY_FILE="$KEY_FILE"
+          node mem/infra/nightly/producer.mjs publish manifest/manifest.json signature/signature.base64
+      - name: Remove producer request key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/producer-key.pem"
+      - name: Read back signed /latest and verify all six downloads
+        env:
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
+          NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
+          NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          node scripts/nightly-manifest.mjs readback manifest/manifest.json
+          node scripts/nightly-release.mjs verify-downloads manifest/manifest.json
+          {
+            echo "### Nightly published and verified (${NMEM_NIGHTLY_ENVIRONMENT})"
+            echo "- Version: \`${{ needs.prepare.outputs.nmem_nightly_version }}\`"
+            echo "- Generation: \`${{ needs.prepare.outputs.generation }}\`"
+            echo "- Source: \`nowledge-co/mem@${{ needs.prepare.outputs.nmem_release_source }}\`"
+            echo "- Approved manifest SHA-256: \`${NMEM_APPROVED_MANIFEST_SHA256}\`"
+            echo "- Signed \`/latest\` and all 6 platform downloads verified against SHA-256."
+          } >> "$GITHUB_STEP_SUMMARY"
