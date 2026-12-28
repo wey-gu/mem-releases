@@ -12,7 +12,7 @@
 #                 -> signed /latest readback -> 6-platform download verification)
 #
 # Boundaries:
-#   - Manual workflow_dispatch ONLY (no schedule, push, or repository_dispatch).
+#   - Scheduled production and manual dispatch only.
 #   - Dedicated concurrency group (`release-nightly-<environment>`).
 #   - Existing RC (`v*-rc*`), GA (`v*`), `release-desktop.yml`, Stable R2, APT,
 #     Stable updater, and GitHub Releases are completely untouched.
@@ -20,9 +20,12 @@
 #     and Cloudflare route activation gates.
 
 name: release-nightly
-run-name: release-nightly ${{ inputs.environment }} (${{ inputs.source_ref || 'main' }})
+run-name: release-nightly ${{ github.event_name == 'schedule' && 'production' || inputs.environment }} (${{ inputs.source_ref || 'main' }})
 
 on:
+  schedule:
+    # 00:00 and 12:00 Asia/Shanghai (UTC+8).
+    - cron: "0 4,16 * * *"
   workflow_dispatch:
     inputs:
       environment:
@@ -63,7 +66,7 @@ on:
         default: hosted
 
 concurrency:
-  group: release-nightly-${{ inputs.environment }}
+  group: release-nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
   cancel-in-progress: false
 
 permissions:
@@ -154,7 +157,7 @@ jobs:
   # -----------------------------------------------------------------------
   prepare:
     runs-on: ubuntu-22.04
-    environment: nightly-${{ inputs.environment }}-controller
+    environment: nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-controller
     timeout-minutes: 10
     outputs:
       nmem_release_source: ${{ steps.allocate.outputs.nmem_release_source }}
@@ -191,7 +194,7 @@ jobs:
       - name: Allocate immutable Nightly candidate
         id: allocate
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_CONTROL_URL: ${{ secrets.NMEM_CONTROL_URL }}
@@ -1064,14 +1067,14 @@ jobs:
 
   # -----------------------------------------------------------------------
   # Stage 5: Isolated signer.
-  # Runs ONLY when inputs.publish == true. Never checks out candidate source,
+  # Runs ONLY when github.event_name == 'schedule' || inputs.publish == true. Never checks out candidate source,
   # never receives producer controller credentials or R2 credentials.
   # -----------------------------------------------------------------------
   sign:
     needs: [qualify]
-    if: ${{ inputs.publish == true }}
+    if: ${{ github.event_name == 'schedule' || inputs.publish == true }}
     runs-on: ubuntu-22.04
-    environment: nightly-${{ inputs.environment }}-signer
+    environment: nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-signer
     timeout-minutes: 5
     steps:
       - name: Checkout pinned release tools only
@@ -1087,7 +1090,7 @@ jobs:
           path: manifest
       - name: Sign approved Nightly manifest
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
@@ -1122,9 +1125,9 @@ jobs:
   # -----------------------------------------------------------------------
   publish:
     needs: [prepare, qualify, sign]
-    if: ${{ inputs.publish == true }}
+    if: ${{ github.event_name == 'schedule' || inputs.publish == true }}
     runs-on: ubuntu-22.04
-    environment: nightly-${{ inputs.environment }}-controller
+    environment: nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-controller
     timeout-minutes: 30
     steps:
       - name: Checkout pinned release tools
@@ -1161,7 +1164,7 @@ jobs:
           path: raw-packages
       - name: Verify detached signature before any remote write
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
@@ -1170,7 +1173,7 @@ jobs:
           node scripts/nightly-manifest.mjs verify manifest/manifest.json signature/signature.base64
       - name: Upload verified six-platform packages to Nightly R2 inbox
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
@@ -1187,7 +1190,7 @@ jobs:
           node scripts/nightly-release.mjs upload-inbox manifest/manifest.json packages
       - name: Stage and publish manifest via private Nightly controller
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_CONTROL_URL: ${{ secrets.NMEM_CONTROL_URL }}
@@ -1204,7 +1207,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/producer-key.pem"
       - name: Read back signed /latest and verify all six downloads
         env:
-          NMEM_NIGHTLY_ENVIRONMENT: ${{ inputs.environment }}
+          NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}

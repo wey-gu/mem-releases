@@ -62,3 +62,13 @@ Following `nowledge-co/mem/infra/nightly/STAGING.md` and `PRODUCTION.md`:
    installed Nightly client upgrade on staging.
 4. Only after staging proof and explicit release-owner production GO, configure
    production keys/ingress and run `environment=production`.
+
+## 5. Recurring production releases
+
+The default branch starts a production release from Mem main at 00:00 and
+12:00 Asia/Shanghai daily (16:00 and 04:00 UTC). These are trigger times.
+GitHub queueing, builds, qualification and signer approval can delay publication.
+Scheduled runs share the manual production concurrency group and require the
+same protected environments and activation steps above. Missing controller
+configuration fails preparation. Manual runs still default to staging with
+publication disabled. The hourly release-shape cache warmer is independent.
