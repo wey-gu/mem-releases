@@ -17,16 +17,35 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
         self.jobs = self.workflow["jobs"]
         self.raw_text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
-    def test_manual_dispatch_only_with_isolated_concurrency_and_least_privilege(self):
+    def test_scheduled_and_manual_dispatch_with_isolated_concurrency_and_least_privilege(self):
         triggers = self.workflow.get("on", self.workflow.get(True))
-        self.assertEqual(set(triggers.keys()), {"workflow_dispatch"})
+        self.assertEqual(set(triggers.keys()), {"workflow_dispatch", "schedule"})
+        self.assertEqual(triggers["schedule"], [{"cron": "0 4,16 * * *"}])
+        self.assertEqual(triggers["workflow_dispatch"]["inputs"]["source_ref"]["default"], "main")
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertEqual(inputs["environment"]["default"], "staging")
         self.assertEqual(inputs["environment"]["options"], ["staging", "production"])
         self.assertIs(inputs["publish"]["default"], False)
-        self.assertEqual(self.workflow["concurrency"]["group"], "release-nightly-${{ inputs.environment }}")
+        self.assertEqual(self.workflow["concurrency"]["group"], "release-nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}")
         self.assertFalse(self.workflow["concurrency"]["cancel-in-progress"])
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+
+    def test_scheduled_source_and_environment(self):
+        checkout = next(
+            step for step in self.jobs["prepare"]["steps"]
+            if step.get("with", {}).get("repository") == "nowledge-co/mem"
+        )
+        self.assertEqual(checkout["with"]["ref"], "${{ inputs.source_ref || 'main' }}")
+        for name in ("prepare", "sign", "publish"):
+            environments = [
+                step["env"]["NMEM_NIGHTLY_ENVIRONMENT"]
+                for step in self.jobs[name]["steps"]
+                if "NMEM_NIGHTLY_ENVIRONMENT" in step.get("env", {})
+            ]
+            self.assertTrue(environments, name)
+            self.assertEqual(set(environments), {
+                "${{ github.event_name == 'schedule' && 'production' || inputs.environment }}"
+            })
 
     def test_zero_stable_rc_apt_or_github_release_side_effects(self):
         forbidden = (
@@ -47,9 +66,9 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
                 self.assertNotIn(marker, self.raw_text)
 
     def test_strict_privilege_separation_between_controller_builders_qualify_and_signer(self):
-        self.assertEqual(self.jobs["prepare"]["environment"], "nightly-${{ inputs.environment }}-controller")
-        self.assertEqual(self.jobs["publish"]["environment"], "nightly-${{ inputs.environment }}-controller")
-        self.assertEqual(self.jobs["sign"]["environment"], "nightly-${{ inputs.environment }}-signer")
+        self.assertEqual(self.jobs["prepare"]["environment"], "nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-controller")
+        self.assertEqual(self.jobs["publish"]["environment"], "nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-controller")
+        self.assertEqual(self.jobs["sign"]["environment"], "nightly-${{ github.event_name == 'schedule' && 'production' || inputs.environment }}-signer")
 
         # Builders and qualification jobs must never enter a Nightly GitHub Environment
         # or reference controller/signer/inbox secrets.
@@ -117,8 +136,8 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
             set(platforms),
             {"mac", "mac_intel", "win", "linux-appimage", "linux-deb", "linux-rpm"},
         )
-        self.assertEqual(self.jobs["sign"]["if"], "${{ inputs.publish == true }}")
-        self.assertEqual(self.jobs["publish"]["if"], "${{ inputs.publish == true }}")
+        self.assertEqual(self.jobs["sign"]["if"], "${{ github.event_name == 'schedule' || inputs.publish == true }}")
+        self.assertEqual(self.jobs["publish"]["if"], "${{ github.event_name == 'schedule' || inputs.publish == true }}")
         self.assertEqual(self.jobs["sign"]["needs"], ["qualify"])
         self.assertEqual(self.jobs["publish"]["needs"], ["prepare", "qualify", "sign"])
 
