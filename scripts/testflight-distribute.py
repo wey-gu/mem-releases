@@ -28,7 +28,7 @@ import urllib.request
 
 import jwt
 
-from mobile_promotion import confirmed_upload_delivery
+from mobile_promotion import confirmed_upload_delivery, has_ios_version_identity
 
 BASE = "https://api.appstoreconnect.apple.com"
 POLL_ATTEMPTS = 40
@@ -107,8 +107,7 @@ def verify_original_upload(run, jobs, log, version, source_sha, build_id):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", plain)
     if not re.search(r"git log -1 --format=%H\n" + re.escape(source_sha) + r"(?:\n|$)", plain):
         raise RuntimeError("Original upload source SHA does not match")
-    identity = f"tag={version} tauri.conf={version} plist.short={version} plist.build={version}"
-    if identity not in plain or confirmed_upload_delivery(plain) != build_id:
+    if not has_ios_version_identity(plain, version) or confirmed_upload_delivery(plain) != build_id:
         raise RuntimeError("Original upload version or Delivery UUID does not match")
     legacy_warning = (
         run["path"] == ".github/workflows/promote-mobile-to-ga.yml"

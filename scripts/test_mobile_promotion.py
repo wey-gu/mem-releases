@@ -51,6 +51,15 @@ class OriginalProducerTest(unittest.TestCase):
     def test_same_original_both_platforms_are_required(self):
         self.assertEqual(self.admit(), dict(ios=1, android=2))
 
+    def test_accepts_native_mobile_version_identity_line(self):
+        native_ios = (
+            f"git log -1 --format=%H\n{SOURCE}\n"
+            f"tag={VERSION} mobile.version={VERSION} "
+            f"plist.short={VERSION} plist.build={VERSION}\n"
+            "==> --no-upload: stopping before App Store Connect\n"
+        )
+        self.assertEqual(self.admit(logs=self.logs | dict(ios=native_ios)), dict(ios=1, android=2))
+
     def test_accepts_same_rc_tag_at_the_original_tooling_sha(self):
         with patch.object(mobile, "api", return_value={"sha": TOOLS}) as api:
             self.assertEqual(self.admit(run=self.run | dict(head_branch=f"v{RC}")),
@@ -114,21 +123,22 @@ class OriginalBytesTest(unittest.TestCase):
     def test_actual_app_share_and_sdk_identities_are_required(self):
         with tempfile.TemporaryDirectory() as directory:
             ipa = Path(directory) / "original.ipa"
-            for change in [{}, {"CFBundleVersion": "0.0.0"}, {"DTSDKName": "iphoneos18.5"},
-                           {"CFBundleIdentifier": "another.app"}]:
-                with zipfile.ZipFile(ipa, "w") as bundle:
-                    for suffix, identifier in [("", mobile.BUNDLE_ID),
-                                               ("/PlugIns/Nowledge Mem Share.appex", mobile.BUNDLE_ID + ".share")]:
-                        value = dict(CFBundleIdentifier=identifier, CFBundleVersion=VERSION,
-                                     CFBundleShortVersionString=VERSION, DTSDKName="iphoneos26.0")
-                        value.update(change)
-                        bundle.writestr("Payload/Nowledge Mem.app" + suffix + "/Info.plist",
-                                        plistlib.dumps(value))
-                if change:
-                    with self.subTest(change=change), self.assertRaises(RuntimeError):
-                        mobile.ipa_identity(ipa, VERSION)
-                else:
-                    self.assertEqual(len(mobile.ipa_identity(ipa, VERSION)), 2)
+            for share_dir in ("/PlugIns/MemShare.appex", "/PlugIns/Nowledge Mem Share.appex"):
+                for change in [{}, {"CFBundleVersion": "0.0.0"}, {"DTSDKName": "iphoneos18.5"},
+                               {"CFBundleIdentifier": "another.app"}]:
+                    with zipfile.ZipFile(ipa, "w") as bundle:
+                        for suffix, identifier in [("", mobile.BUNDLE_ID),
+                                                   (share_dir, mobile.BUNDLE_ID + ".share")]:
+                            value = dict(CFBundleIdentifier=identifier, CFBundleVersion=VERSION,
+                                         CFBundleShortVersionString=VERSION, DTSDKName="iphoneos26.0")
+                            value.update(change)
+                            bundle.writestr("Payload/Nowledge Mem.app" + suffix + "/Info.plist",
+                                            plistlib.dumps(value))
+                    if change:
+                        with self.subTest(share_dir=share_dir, change=change), self.assertRaises(RuntimeError):
+                            mobile.ipa_identity(ipa, VERSION)
+                    else:
+                        self.assertEqual(len(mobile.ipa_identity(ipa, VERSION)), 2)
 
     def test_aliases_and_symlinks_do_not_write_a_partial_tree(self):
         with tempfile.TemporaryDirectory() as directory:
