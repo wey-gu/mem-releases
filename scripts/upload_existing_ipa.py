@@ -32,8 +32,8 @@ def main():
             "Persist a canonical operation UUID before upload")
     sha = subprocess.check_output(["git", "-C", "source", "rev-parse", "HEAD"], text=True).strip()
     require(sha == source_sha, "GA source checkout differs")
-    config = json.loads(Path("source/nowledge-graph/mobile/src-tauri/tauri.conf.json").read_text())
-    require(config["version"] == version, "Canonical mobile version differs")
+    package_json = json.loads(Path("source/nowledge-graph/package.json").read_text())
+    require(package_json["version"] == version, "Canonical mobile version differs")
     items = [item for item in receipt["files"] if item["path"].endswith(".ipa")]
     require(len(items) == 1, "Expected one admitted IPA")
     item = items[0]
@@ -44,7 +44,7 @@ def main():
     subprocess.run(["codesign", "--verify", "--deep", "--strict",
                     str(extracted / "Payload/Nowledge Mem.app")], check=True)
     # This same source/identity line is consumed by the existing upload recovery gate.
-    print(f"tag={version} tauri.conf={config['version']} "
+    print(f"tag={version} mobile.version={package_json['version']} "
           f"plist.short={identities[0]['version']} plist.build={identities[0]['build']}", flush=True)
     spec = importlib.util.spec_from_file_location("testflight", Path(__file__).with_name("testflight-distribute.py"))
     testflight = importlib.util.module_from_spec(spec)

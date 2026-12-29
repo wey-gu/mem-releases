@@ -1,23 +1,15 @@
-# Mobile release workflow for Nowledge Mem.
+# Mobile release workflow for Nowledge Mem (native iOS/iPadOS + native Android).
 #
-# Replaces the manual local flow:
-#   iOS      cd nowledge-graph/mobile && ./build-ios-appstore.sh   (needs Xcode,
-#            an Apple Distribution cert, the provisioning profile, and an App
-#            Store Connect API key on the operator's machine)
-#   Android  npx tauri android build, retain the Play-ready AAB, then
-#            hand-upload the APK to a nowledge-co/community release
-#
-# Source is fetched from the private nowledge-co/mem at the given tag, same as
-# release-desktop.yml. The mobile app is a THIN client: its Cargo manifest pulls
-# only tauri + objc2, none of the nmem-* crates and none of the ladybug /
-# liteparse / rig forks, so no submodule init is needed here.
+# Builds the native SwiftUI client (`apps/iphone`) and native Jetpack Compose
+# client (`apps/android`) directly from `nowledge-co/mem` at the selected tag
+# or commit ref — no Rust, Node, Tauri, or Android NDK required.
 #
 # Triggers: workflow_dispatch only. Mobile is deliberately not wired to tag
 # pushes -- a TestFlight upload cannot be recalled, and Apple rejects a
 # duplicate CFBundleVersion, so re-running a tag must be a decision.
 #
-# First-time setup: see the "Secrets" block below. Until every secret exists,
-# run with publish=false, which builds and signs but uploads nothing.
+# First-time setup: until every secret exists, run with publish=false, which
+# builds and signs but uploads nothing.
 
 name: release-mobile
 
@@ -25,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version being built (e.g. 0.10.64). Used for the version check, artifact names and the community release tag."
+        description: "Version being built (e.g. 0.10.147). Used for the version check, artifact names and the community release tag."
         required: true
         type: string
       ref:
@@ -34,12 +26,12 @@ on:
         type: string
         default: ""
       ios:
-        description: "Build and upload the iOS app to TestFlight."
+        description: "Build and upload the native iOS/iPadOS app to TestFlight."
         required: false
         type: boolean
         default: true
       android:
-        description: "Build the Android APK and AAB."
+        description: "Build the native Android APK and AAB."
         required: false
         type: boolean
         default: true
@@ -66,7 +58,7 @@ jobs:
     name: iOS -> TestFlight
     if: inputs.ios
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       # A released tag is immutable provenance: desktop and docker already built
       # from it. When a mobile-only fix lands after the tag, point `ref` at a
@@ -93,46 +85,24 @@ jobs:
         shell: bash
         run: echo "RELEASE_SCRIPTS=$GITHUB_WORKSPACE/.release-scripts/scripts" >> "$GITHUB_ENV"
 
-      # Fail before any 40-minute build if the version set is inconsistent.
-      # App Store Connect rejects a duplicate or non-incrementing CFBundleVersion
-      # with ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE (-19232), and the local
-      # script already refuses this; doing it here just fails faster.
       - name: Verify mobile version matches the tag
         shell: bash
         run: |
           set -euo pipefail
-          CONF="nowledge-graph/mobile/src-tauri/tauri.conf.json"
-          PLIST="nowledge-graph/mobile/src-tauri/gen/apple/nowledge-mem-mobile_iOS/Info.plist"
-          TAURI_VER="$(jq -r .version "$CONF")"
-          SHORT="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")"
-          BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$PLIST")"
-          echo "tag=$VERSION tauri.conf=$TAURI_VER plist.short=$SHORT plist.build=$BUILD"
-          for got in "$TAURI_VER" "$SHORT" "$BUILD"; do
-            if [[ "$got" != "$VERSION" ]]; then
-              echo "::error::Mobile version mismatch. Tag $VERSION but found $got."
-              echo "::error::See the VERSION BUMP CHECKLIST in nowledge-graph/CHANGELOG.md."
-              exit 1
-            fi
-          done
+          git log -1 --format=%H
+          [[ -x apps/iphone/build-ios-appstore.sh ]] || {
+            echo "::error::SOURCE_REF ($SOURCE_REF) is missing native apps/iphone/build-ios-appstore.sh."
+            exit 1
+          }
+          PKG_VER="$(jq -r .version nowledge-graph/package.json)"
+          echo "tag=$VERSION package.json=$PKG_VER"
+          if [[ "$PKG_VER" != "$VERSION" ]]; then
+            echo "::error::Mobile version mismatch. Tag $VERSION but nowledge-graph/package.json has $PKG_VER."
+            exit 1
+          fi
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.22.0
-
-      # Apple now refuses uploads built with an SDK older than iOS 26:
-      #   "This app was built with the iOS 18.5 SDK. All iOS and iPadOS apps
-      #    must be built with the iOS 26 SDK or later, included in Xcode 26."
-      # The runner defaults to Xcode 16.4 (iOS 18.5 SDK), which is why the
-      # 0.10.64 upload was rejected after signing was already correct.
-      #
-      # Selects the newest Xcode present and fails loudly if it is too old,
-      # printing what the image actually has -- an image without Xcode 26 needs
-      # a different runner label, and guessing at that from a build failure two
-      # steps later wastes a whole run.
+      # Apple refuses uploads built with an SDK older than iOS 26.
+      # Select the newest Xcode 26+ present and fail loudly if too old.
       - name: Select Xcode 26 or newer
         shell: bash
         run: |
@@ -150,14 +120,8 @@ jobs:
           MAJOR="${BEST_VER%%.*}"
           if (( MAJOR < 26 )); then
             echo "::error::Xcode $BEST_VER is the newest on this runner, but Apple requires Xcode 26+ (iOS 26 SDK) for App Store uploads."
-            echo "::error::Change runs-on to an image that ships Xcode 26, or install it in a setup step."
             exit 1
           fi
-          # DEVELOPER_DIR alone is NOT enough. The 0.10.64 run selected Xcode
-          # 26.3 here and still built with the iOS 18.5 SDK: the log mentions
-          # Xcode_16.4 115 times against 26.3's 24, because tauri shells out to
-          # `xcodebuild` which resolves through the xcode-select global path.
-          # Switch it for real, then prove the switch took.
           sudo xcode-select -s "$BEST/Contents/Developer"
           echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
           ACTIVE="$(xcode-select -p)"
@@ -173,42 +137,9 @@ jobs:
                exit 1 ;;
           esac
 
-      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Install JavaScript dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The web frontend is built by tauri's beforeBuildCommand
-          # (`npm --prefix .. run build:mobile`), so the PARENT project's
-          # dependencies are needed too, not just mobile/.
-          # The parent project is pnpm-managed and pins pnpm in package.json.
-          # mobile/ has no lockfile, so keep npm install only for that package.
-          pnpm --dir nowledge-graph install --frozen-lockfile --prefer-offline
-          npm --prefix nowledge-graph/mobile install --no-audit --no-fund
-
       # Import the Apple Distribution certificate into an ephemeral keychain.
-      #
-      # APPLE_CERTIFICATE is scoped to THIS step on purpose and must never be
-      # added to the build step's env. Tauri auto-imports it when it sees it,
-      # and because `security export -t identities` yields a multi-identity
-      # .p12, tauri picks the FIRST identity in the bundle -- here that is the
-      # Developer ID cert, not the Apple Distribution one iOS needs. That
-      # mismatch has bitten the desktop workflow before. Keeping the variable
-      # out of the build step leaves tauri to use the keychain we populate.
       - name: Import signing certificate
         env:
-          # Reuses the DESKTOP certificate secret on purpose. It is produced by
-          # `security export -k login.keychain-db -t identities`, and that
-          # command ignores its trailing identity filter -- it exports every
-          # identity in the keychain, which includes
-          # "Apple Distribution: Nowledge Labs, LLC (JMU55RJW2K)" alongside the
-          # Developer ID one. Verified 2026-08-16 against the source keychain.
-          # So iOS needs no separate certificate secret; the build script picks
-          # the Apple Distribution identity out of the imported set and the
-          # TeamIdentifier assertion proves it chose right.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
@@ -241,16 +172,11 @@ jobs:
           [[ -n "$IOS_PROVISIONING_PROFILE_B64" ]] || { echo "::error::IOS_PROVISIONING_PROFILE is not set"; exit 1; }
           PROFILE="$RUNNER_TEMP/nowledge-mem.mobileprovision"
           echo "$IOS_PROVISIONING_PROFILE_B64" | base64 --decode > "$PROFILE"
-          # Xcode still needs it in its own directory for the archive step; the
-          # re-signing later reads it from IOS_PROVISIONING_PROFILE directly.
           DEST="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           mkdir -p "$DEST"
           cp "$PROFILE" "$DEST/"
           echo "IOS_PROVISIONING_PROFILE=$PROFILE" >> "$GITHUB_ENV"
 
-          # The share extension has its own bundle id, so it needs its own
-          # profile. Signing only the outer app leaves the appex carrying
-          # tauri's dummy identity and Apple rejects the upload with a 409.
           if [[ -n "${IOS_SHARE_PROFILE_B64:-}" ]]; then
             SHARE="$RUNNER_TEMP/nowledge-mem-share.mobileprovision"
             echo "$IOS_SHARE_PROFILE_B64" | base64 --decode > "$SHARE"
@@ -265,9 +191,6 @@ jobs:
           EXPIRES="$(security cms -D -i "$PROFILE" | plutil -extract ExpirationDate raw - 2>/dev/null || echo '?')"
           echo "Profile: $NAME (expires $EXPIRES)"
 
-      # APPLE_API_KEY / APPLE_API_ISSUER / APPLE_API_KEY_BASE64 already exist in
-      # this repo -- setup-github-secrets.sh has staged them since the desktop
-      # scaffold was built, they were just never consumed by a workflow.
       - name: Stage App Store Connect API key
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -277,26 +200,18 @@ jobs:
           set -euo pipefail
           [[ -n "$APPLE_API_KEY" ]] || { echo "::error::APPLE_API_KEY is not set"; exit 1; }
           [[ -n "$APPLE_API_KEY_BASE64" ]] || { echo "::error::APPLE_API_KEY_BASE64 is not set"; exit 1; }
-          # `xcrun altool --apiKey` takes an ID, not a path, and searches a fixed
-          # set of directories for AuthKey_<id>.p8.
           DIR="$HOME/.appstoreconnect/private_keys"
           mkdir -p "$DIR"
           echo "$APPLE_API_KEY_BASE64" | base64 --decode > "$DIR/AuthKey_${APPLE_API_KEY}.p8"
           chmod 600 "$DIR/AuthKey_${APPLE_API_KEY}.p8"
-          # `npx tauri ios build` does its OWN signing preflight and demands all
-          # THREE of APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH. Only
-          # altool is happy with the id alone. Exporting the path here is what
-          # lets the build step past tauri's check; the first run died on exactly
-          # this, before producing an xcarchive.
           echo "APPLE_API_KEY_PATH=$DIR/AuthKey_${APPLE_API_KEY}.p8" >> "$GITHUB_ENV"
 
       - name: Build, sign and upload to TestFlight
-        working-directory: nowledge-graph/mobile
+        working-directory: apps/iphone
         env:
+          NMEM_MOBILE_VERSION: ${{ inputs.tag }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          # Empty when the caller left it unset; the script derives the identity
-          # from the keychain and the TeamIdentifier assertion catches a bad pick.
           IOS_SIGN_IDENTITY: ${{ secrets.IOS_SIGN_IDENTITY }}
           NMEM_SKIP_UPLOAD: ${{ inputs.publish && '0' || '1' }}
         shell: bash
@@ -309,11 +224,6 @@ jobs:
             ./build-ios-appstore.sh
           fi
 
-      # An upload is not a testable build. It must finish PROCESSING, then be
-      # attached to a beta group; our group is EXTERNAL, so Apple's Beta App
-      # Review gates it after that. The script does the first two and submits
-      # the third, and says so rather than implying testers can install
-      # immediately.
       - name: Distribute the build to TestFlight
         if: inputs.publish && inputs.distribute
         env:
@@ -333,7 +243,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NowledgeMem-${{ inputs.tag }}-ios
-          path: nowledge-graph/mobile/build-output/*.ipa
+          path: apps/iphone/build-output/*.ipa
           if-no-files-found: warn
           retention-days: 14
 
@@ -342,7 +252,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### iOS ${VERSION}"
+            echo "### iOS ${VERSION} (native)"
             echo
             if [[ "${{ job.status }}" == "success" ]]; then
               if [[ "${{ inputs.publish }}" == "true" ]]; then
@@ -362,11 +272,8 @@ jobs:
     name: Android -> APK + AAB
     if: inputs.android
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
-      # A released tag is immutable provenance: desktop and docker already built
-      # from it. When a mobile-only fix lands after the tag, point `ref` at a
-      # branch instead of moving the tag out from under those artifacts.
       SOURCE_REF: ${{ inputs.ref != '' && inputs.ref || format('v{0}', inputs.tag) }}
       VERSION: ${{ inputs.tag }}
     steps:
@@ -382,17 +289,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAURI_VER="$(jq -r .version nowledge-graph/mobile/src-tauri/tauri.conf.json)"
-          if [[ "$TAURI_VER" != "$VERSION" ]]; then
-            echo "::error::Tag $VERSION does not match mobile tauri.conf.json $TAURI_VER"
+          git log -1 --format=%H
+          [[ -f apps/android/app/build.gradle.kts ]] || {
+            echo "::error::SOURCE_REF ($SOURCE_REF) is missing native apps/android/app/build.gradle.kts."
+            exit 1
+          }
+          PKG_VER="$(jq -r .version nowledge-graph/package.json)"
+          if [[ "$PKG_VER" != "$VERSION" ]]; then
+            echo "::error::Tag $VERSION does not match nowledge-graph/package.json $PKG_VER"
             exit 1
           fi
+          VERSION_CODE="$(python3 -c '
+          import re, sys
+          m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", sys.argv[1])
+          if not m:
+              raise SystemExit(f"Invalid bare semver: {sys.argv[1]}")
+          major, minor, patch = map(int, m.groups())
+          print(major * 1_000_000 + minor * 1_000 + patch)
+          ' "$VERSION")"
+          echo "ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "tag=$VERSION versionCode=$VERSION_CODE"
 
-      # MEM_REPO_TOKEN is named "...-source-read-..." but its fine-grained
-      # permissions are Contents: Read AND Write over the nowledge-co repos,
-      # including community -- which is what `gh release` needs. Assert it here
-      # rather than assume it: if the secret ever gets rotated to a read-only
-      # token, this fails in seconds instead of after a 30-minute build.
       - name: Verify release-upload permission on nowledge-co/community
         if: inputs.publish
         env:
@@ -403,18 +320,9 @@ jobs:
           PUSH="$(gh api repos/nowledge-co/community --jq .permissions.push 2>/dev/null || echo false)"
           if [[ "$PUSH" != "true" ]]; then
             echo "::error::MEM_REPO_TOKEN cannot write to nowledge-co/community (permissions.push=$PUSH)."
-            echo "::error::Give it Contents: Read and write there, or set a dedicated token."
             exit 1
           fi
           echo "MEM_REPO_TOKEN can write to nowledge-co/community."
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.22.0
 
       - uses: actions/setup-java@v4
         with:
@@ -423,30 +331,12 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
-      - name: Install Android SDK and NDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager --install "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
-          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
-      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          gradle-version: 8.14.3
 
-      - name: Install JavaScript dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The parent project is pnpm-managed and pins pnpm in package.json.
-          # mobile/ has no lockfile, so keep npm install only for that package.
-          pnpm --dir nowledge-graph install --frozen-lockfile --prefer-offline
-          npm --prefix nowledge-graph/mobile install --no-audit --no-fund
-
-      # keystore.properties is gitignored on purpose. `storeFile` is resolved
-      # relative to gen/android/app, so the keystore is written next to it.
       - name: Install signing keystore
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -458,10 +348,8 @@ jobs:
           for v in ANDROID_KEYSTORE ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS; do
             [[ -n "${!v}" ]] || { echo "::error::$v is not set"; exit 1; }
           done
-          APPDIR="nowledge-graph/mobile/src-tauri/gen/android/app"
+          APPDIR="apps/android/app"
           echo "$ANDROID_KEYSTORE" | base64 --decode > "$APPDIR/upload-keystore.jks"
-          # build.gradle.kts reads exactly these three keys and uses `password`
-          # for both storePassword and keyPassword.
           {
             echo "storeFile=upload-keystore.jks"
             echo "password=$ANDROID_KEYSTORE_PASSWORD"
@@ -470,31 +358,43 @@ jobs:
           chmod 600 "$APPDIR/keystore.properties" "$APPDIR/upload-keystore.jks"
 
       - name: Build APK and AAB
-        working-directory: nowledge-graph/mobile
+        working-directory: apps/android
         shell: bash
         run: |
           set -euo pipefail
-          # tauri regenerates gen/android/app/tauri.properties (gitignored) from
-          # tauri.conf.json on every build, so versionCode/versionName follow the
-          # tag automatically. A stale checkout cannot pin an old versionCode here.
-          npx tauri android build
+          gradle --no-daemon \
+            :app:assembleRelease \
+            :app:bundleRelease \
+            -PmemApplicationId=co.nowledge.mem.mobile \
+            -PmemAppName="Nowledge Mem" \
+            -PmemVersionName="$VERSION" \
+            -PmemVersionCode="$ANDROID_VERSION_CODE"
 
       - name: Locate and verify Android artifacts
         id: android_artifacts
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find nowledge-graph/mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release -name '*.apk' | head -1)"
-          AAB="$(find nowledge-graph/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease -name '*.aab' | head -1)"
-          [[ -n "$APK" && -f "$APK" ]] || { echo "::error::No universal release APK produced"; exit 1; }
-          [[ -n "$AAB" && -f "$AAB" ]] || { echo "::error::No universal release AAB produced"; exit 1; }
-          # An unsigned APK installs nowhere. Prove the signature exists rather
-          # than trusting that keystore.properties was picked up.
-          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          APK="apps/android/app/build/outputs/apk/release/app-release.apk"
+          AAB="apps/android/app/build/outputs/bundle/release/app-release.aab"
+          [[ -f "$APK" ]] || { echo "::error::No release APK produced at $APK"; exit 1; }
+          [[ -f "$AAB" ]] || { echo "::error::No release AAB produced at $AAB"; exit 1; }
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          AAPT="$BUILD_TOOLS/aapt"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          [[ -x "$AAPT" ]] || { echo "::error::Android build-tools 36.0.0 aapt is missing"; exit 1; }
           [[ -x "$APKSIGNER" ]] || { echo "::error::Android build-tools 36.0.0 apksigner is missing"; exit 1; }
+          BADGING="$("$AAPT" dump badging "$APK" | head -n 5)"
+          printf '%s\n' "$BADGING"
+          grep -Fq "package: name='co.nowledge.mem.mobile' versionCode='${ANDROID_VERSION_CODE}'" <<< "$BADGING" || {
+            echo "::error::APK package/versionCode mismatch"
+            exit 1
+          }
+          grep -Fq "versionName='${VERSION}'" <<< "$BADGING" || {
+            echo "::error::APK versionName mismatch"
+            exit 1
+          }
           "$APKSIGNER" verify --print-certs "$APK" | sed 's/^/  /'
-          # `jarsigner -verify` exits zero for an unsigned archive, so require
-          # its explicit success marker as well as the process exit code.
           AAB_VERIFY="$(jarsigner -verify "$AAB" 2>&1)"
           printf '%s\n' "$AAB_VERIFY"
           grep -Fq "jar verified." <<< "$AAB_VERIFY" || {
@@ -517,9 +417,6 @@ jobs:
             ${{ steps.android_artifacts.outputs.aab_path }}
           retention-days: 14
 
-      # The release process already creates a v<version> tag on
-      # nowledge-co/community, so this attaches to a ref that exists rather than
-      # creating a second source of truth.
       - name: Publish APK to nowledge-co/community release
         if: inputs.publish
         env:
@@ -543,7 +440,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### Android ${VERSION}"
+            echo "### Android ${VERSION} (native)"
             echo
             echo "APK: \`${{ steps.android_artifacts.outputs.apk_path }}\` (${{ steps.android_artifacts.outputs.apk_size }})"
             echo "AAB: \`${{ steps.android_artifacts.outputs.aab_path }}\` (${{ steps.android_artifacts.outputs.aab_size }})"

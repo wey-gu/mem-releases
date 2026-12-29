@@ -80,6 +80,13 @@ def verify_producer_ref(head_branch, rc_tag, tools_sha):
                 "Original RC tooling tag differs from the producer SHA")
 
 
+def has_ios_version_identity(text, version):
+    return any(
+        f"tag={version} {source}={version} plist.short={version} plist.build={version}" in text
+        for source in ("mobile.version", "tauri.conf")
+    )
+
+
 def verify_build_only(run, jobs, logs, version, rc_tag, source_sha, tools_sha):
     validate_identity(version, rc_tag, source_sha, tools_sha)
     require(run.get("path") == ".github/workflows/release-mobile.yml"
@@ -102,9 +109,8 @@ def verify_build_only(run, jobs, logs, version, rc_tag, source_sha, tools_sha):
                           + r"(?:\n|$)", text), "Original checkout SHA differs")
         steps = {step["name"]: step.get("conclusion") for step in job["steps"]}
         if platform == "ios":
-            identity = (f"tag={version} tauri.conf={version} "
-                        f"plist.short={version} plist.build={version}")
-            require(identity in text and "--no-upload: stopping before App Store Connect" in text
+            require(has_ios_version_identity(text, version)
+                    and "--no-upload: stopping before App Store Connect" in text
                     and "UPLOAD SUCCEEDED" not in text
                     and steps.get("Build, sign and upload to TestFlight") == "success"
                     and steps.get("Distribute the build to TestFlight") == "skipped",
@@ -151,10 +157,17 @@ def extract_checked(archive, destination):
 def ipa_identity(path, version):
     identities = []
     with zipfile.ZipFile(path) as ipa:
+        share_plists = [
+            name for name in (
+                "Payload/Nowledge Mem.app/PlugIns/MemShare.appex/Info.plist",
+                "Payload/Nowledge Mem.app/PlugIns/Nowledge Mem Share.appex/Info.plist",
+            )
+            if name in ipa.namelist()
+        ]
+        require(len(share_plists) == 1, "Expected exactly one Share Extension Info.plist in IPA")
         for name, expected_id in [
             ("Payload/Nowledge Mem.app/Info.plist", BUNDLE_ID),
-            ("Payload/Nowledge Mem.app/PlugIns/Nowledge Mem Share.appex/Info.plist",
-             BUNDLE_ID + ".share"),
+            (share_plists[0], BUNDLE_ID + ".share"),
         ]:
             member = ipa.getinfo(name)
             require(member.file_size <= 2**20, "Oversized iOS identity")

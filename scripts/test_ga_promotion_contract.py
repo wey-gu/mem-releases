@@ -123,6 +123,31 @@ class GAPromotionContractTest(unittest.TestCase):
         self.assertIs(ga["distribute"]["default"], True)
         self.assertIs(build["publish"]["default"], False)
 
+    def test_release_mobile_uses_native_ios_and_android_without_tauri_or_rust(self):
+        import yaml
+
+        raw = workflow_text("release-mobile.yml")
+        wf = yaml.safe_load(raw)
+        self.assertNotIn("npx tauri", raw)
+        self.assertNotIn("setup-source-rust", raw)
+        self.assertNotIn("nowledge-graph/mobile", raw)
+        ios_steps = wf["jobs"]["ios-testflight"]["steps"]
+        ios_build = next(s for s in ios_steps if s.get("name") == "Build, sign and upload to TestFlight")
+        self.assertEqual(ios_build["working-directory"], "apps/iphone")
+        self.assertIn("./build-ios-appstore.sh --no-upload", ios_build["run"])
+        ios_upload = next(s for s in ios_steps if s.get("name") == "Upload IPA as a run artifact")
+        self.assertEqual(ios_upload["with"]["path"], "apps/iphone/build-output/*.ipa")
+        android_steps = wf["jobs"]["android-apk"]["steps"]
+        android_build = next(s for s in android_steps if s.get("name") == "Build APK and AAB")
+        self.assertEqual(android_build["working-directory"], "apps/android")
+        self.assertIn(":app:assembleRelease", android_build["run"])
+        self.assertIn(":app:bundleRelease", android_build["run"])
+        self.assertIn("-PmemApplicationId=co.nowledge.mem.mobile", android_build["run"])
+        android_verify = next(s for s in android_steps if s.get("name") == "Locate and verify Android artifacts")
+        self.assertIn("aapt", android_verify["run"])
+        self.assertIn("apksigner", android_verify["run"])
+        self.assertIn("jarsigner -verify", android_verify["run"])
+
     def test_release_bundle_commands_select_public_production_channel(self):
         for name, expected_bash, expected_powershell in (
             ("release-desktop.yml", 4, 2),
@@ -2136,7 +2161,7 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
 
     def test_source_checkout_builders_use_verified_source_channel_before_consumers(self):
         import yaml
-        workflows = ["build-rust-bundle.yml", "release-desktop.yml", "release-mobile.yml",
+        workflows = ["build-rust-bundle.yml", "release-desktop.yml",
                      "macos-self-hosted-bench.yml", "rpm-test.yml", "test-windows-bazel.yml"]
         refs = set()
         consumers = 0
@@ -2164,7 +2189,7 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
                 for i, step in enumerate(steps):
                     if "rust-cache@" in str(step.get("uses", "")) or "rustup default " in step.get("run", ""):
                         self.assertLess(index, i, (name, job_name))
-        self.assertEqual(consumers, 12)
+        self.assertEqual(consumers, 10)
         self.assertEqual(len(refs), 1, "All source workflows must share the reviewed installer")
         action = yaml.safe_load((ROOT / ".github/actions/setup-source-rust/action.yml").read_text())
         steps = action["runs"]["steps"]

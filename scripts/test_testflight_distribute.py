@@ -27,6 +27,10 @@ class UploadAdmissionTest(unittest.TestCase):
     def test_accepts_only_the_original_successful_upload(self):
         self.assertEqual(self.admit()["build_id"], BUILD)
 
+    def test_accepts_native_mobile_version_identity_for_recovery(self):
+        native_log = self.log.replace(f"tauri.conf={VERSION}", f"mobile.version={VERSION}")
+        self.assertEqual(self.admit(log=native_log)["build_id"], BUILD)
+
     def test_exact_rc_promotion_upload_can_resume_without_reupload(self):
         run = self.run | dict(path=".github/workflows/promote-mobile-to-ga.yml")
         jobs = dict(jobs=[dict(name="iOS -> TestFlight", steps=[
