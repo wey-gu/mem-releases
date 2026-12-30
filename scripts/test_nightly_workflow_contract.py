@@ -149,6 +149,11 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
         publish_idx = names.index("Stage and publish manifest via private Nightly controller")
         cleanup_idx = names.index("Remove producer request key")
         readback_idx = names.index("Read back signed /latest and verify all six downloads")
+        upload = steps[upload_idx]
+        self.assertIn("signature/signature.base64", upload["run"])
+        self.assertIn("NMEM_CONTROL_URL", upload["env"])
+        self.assertIn("NMEM_PRODUCER_KEY_PEM", upload["env"])
+        self.assertNotIn("NIGHTLY_INBOX_R2_", yaml.safe_dump(self.jobs["publish"]))
         self.assertLess(verify_idx, upload_idx)
         self.assertLess(upload_idx, publish_idx)
         self.assertLess(publish_idx, cleanup_idx)

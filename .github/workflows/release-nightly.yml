@@ -1137,8 +1137,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install R2 inbox upload dependency
-        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Checkout infra/nightly publisher from pinned source
         uses: actions/checkout@v4
         with:
@@ -1177,17 +1175,15 @@ jobs:
           NMEM_NIGHTLY_ORIGIN: ${{ vars.NMEM_NIGHTLY_ORIGIN }}
           NMEM_NIGHTLY_KEY: ${{ vars.NMEM_NIGHTLY_KEY }}
           NMEM_APPROVED_MANIFEST_SHA256: ${{ needs.qualify.outputs.approved_manifest_sha256 }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NIGHTLY_INBOX_R2_BUCKET: ${{ vars.NIGHTLY_INBOX_R2_BUCKET }}
-          NIGHTLY_INBOX_R2_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_INBOX_R2_ACCESS_KEY_ID }}
-          NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY }}
+          NMEM_CONTROL_URL: ${{ secrets.NMEM_CONTROL_URL }}
+          NMEM_PRODUCER_KEY_PEM: ${{ secrets.NMEM_PRODUCER_KEY_PEM }}
         run: |
           set -euo pipefail
           mkdir -p packages
           for p in mac mac_intel win linux-appimage linux-deb linux-rpm; do
             mv "raw-packages/nightly-build-$p" "packages/$p"
           done
-          node scripts/nightly-release.mjs upload-inbox manifest/manifest.json packages
+          node scripts/nightly-release.mjs upload-inbox manifest/manifest.json packages signature/signature.base64
       - name: Stage and publish manifest via private Nightly controller
         env:
           NMEM_NIGHTLY_ENVIRONMENT: ${{ github.event_name == 'schedule' && 'production' || inputs.environment }}

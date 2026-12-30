@@ -34,17 +34,32 @@ for staging vs production and **distinct** producer vs manifest signing keys:
 
 1. `nightly-staging-controller`
    - Variables: `NMEM_NIGHTLY_ORIGIN` (canonical `https://...` without trailing slash),
-     `NMEM_NIGHTLY_KEY` (standard base64 raw 32-byte Ed25519 manifest public key),
-     `NIGHTLY_INBOX_R2_BUCKET`
-   - Secrets: `NMEM_CONTROL_URL` (private authenticated producer Worker URL),
-     `NMEM_PRODUCER_KEY_PEM` (Ed25519 PKCS#8 PEM for producer request auth),
-     `CLOUDFLARE_ACCOUNT_ID`, `NIGHTLY_INBOX_R2_ACCESS_KEY_ID`,
-     `NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY`
+     `NMEM_NIGHTLY_KEY` (standard base64 raw 32-byte Ed25519 manifest public key)
+   - Secrets: `NMEM_CONTROL_URL` (authenticated gateway URL ending in /control),
+     `NMEM_PRODUCER_KEY_PEM` (Ed25519 PKCS#8 PEM for producer request auth)
 2. `nightly-staging-signer` (recommended: require human reviewer approval)
    - Variables: `NMEM_NIGHTLY_ORIGIN`, `NMEM_NIGHTLY_KEY`
    - Secrets: `NMEM_NIGHTLY_SIGNING_KEY_PEM` (Ed25519 PKCS#8 PEM matching `NMEM_NIGHTLY_KEY`)
 3. `nightly-production-controller` (separate keys, origin, and inbox bucket from staging)
 4. `nightly-production-signer` (required reviewers; separate manifest signing key from staging)
+
+### Restricted inbox
+
+Keep the producer private with no routes, previews or workers.dev. Deploy
+`infra/nightly/private-producer.mjs` next to the reviewed Mem
+`infra/nightly/authority.mjs` with its existing DB, INBOX, BUCKET and ENVIRONMENT.
+Only the public verification keys are bound from Secrets Store as PRODUCER_KEY
+and PUBLIC_KEY. Keep the signer and producer private keys in their respective
+protected environments.
+
+Deploy `infra/nightly/gateway.mjs` on a separate HTTPS hostname. Bind PRODUCER
+as a service, INBOX as the isolated upload bucket, LIMIT as a rate limiter,
+the same verification keys, ENVIRONMENT and ORIGIN. Do not bind DB or BUCKET.
+Only signed, fresh controller envelopes reach /control. The /inbox endpoint
+requires both signatures, scopes reads and writes to the manifest and uses
+16 MiB parts. Completion verifies SHA-256 before conditional creation. The
+client reads the whole inbox object back before requesting staging.
+On rollback disable gateway ingress first and preserve all counters and data.
 
 ## 4. Cloudflare Worker activation (staging first, then explicit production GO)
 
