@@ -141,6 +141,21 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
         self.assertEqual(self.jobs["sign"]["needs"], ["qualify"])
         self.assertEqual(self.jobs["publish"]["needs"], ["prepare", "qualify", "sign"])
 
+    def test_native_qualification_uses_a_display_and_installed_rpm_database(self):
+        steps = {s.get("name"): s for s in self.jobs["qualify-platform"]["steps"]}
+        native = steps["Independently qualify Nightly package"]
+        self.assertEqual(native["if"], "matrix.platform != 'linux-rpm'")
+        self.assertIn("args=(--candidate", native["run"])
+        self.assertNotIn("app_args=()", native["run"])
+        self.assertIn("dbus-run-session -- xvfb-run -a python scripts/qualify_nightly_package.py", native["run"])
+        rpm = steps["Install and qualify the original RPM on Fedora"]
+        self.assertEqual(rpm["if"], "matrix.platform == 'linux-rpm'")
+        self.assertIn("fedora:44", rpm["run"])
+        self.assertIn("dnf -y install", rpm["run"])
+        self.assertIn("runuser -u acceptance -- dbus-run-session -- xvfb-run", rpm["run"])
+        self.assertIn("receipt-linux-rpm.json", rpm["run"])
+        self.assertNotIn("--nodeps", rpm["run"])
+
     def test_publish_step_order_and_key_cleanup(self):
         steps = self.jobs["publish"]["steps"]
         names = [step.get("name", "") for step in steps]
