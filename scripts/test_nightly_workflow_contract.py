@@ -141,6 +141,34 @@ class ReleaseNightlyWorkflowContractTest(unittest.TestCase):
         self.assertEqual(self.jobs["sign"]["needs"], ["qualify"])
         self.assertEqual(self.jobs["publish"]["needs"], ["prepare", "qualify", "sign"])
 
+    def test_final_dmg_is_notarized_before_upload_on_both_architectures(self):
+        for arch in ("arm64", "x86_64"):
+            steps = self.jobs[f"build-macos-{arch}"]["steps"]
+            index = next(i for i, step in enumerate(steps) if step.get("id") == "locate")
+            notarize = steps[index + 1]
+            self.assertEqual(notarize["env"]["DMG"], "${{ steps.locate.outputs.dmg }}")
+            self.assertIn('codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG"', notarize["run"])
+            self.assertIn('xcrun notarytool submit "$DMG"', notarize["run"])
+            self.assertIn('.status == "Accepted"', notarize["run"])
+            self.assertIn('xcrun stapler staple "$DMG"', notarize["run"])
+            self.assertIn('xcrun stapler validate "$DMG"', notarize["run"])
+            self.assertEqual(steps[index + 2]["with"]["path"], notarize["env"]["DMG"])
+
+    def test_native_qualification_uses_a_display_and_installed_rpm_database(self):
+        steps = {s.get("name"): s for s in self.jobs["qualify-platform"]["steps"]}
+        native = steps["Independently qualify Nightly package"]
+        self.assertEqual(native["if"], "matrix.platform != 'linux-rpm'")
+        self.assertIn("args=(--candidate", native["run"])
+        self.assertNotIn("app_args=()", native["run"])
+        self.assertIn("dbus-run-session -- xvfb-run -a python scripts/qualify_nightly_package.py", native["run"])
+        rpm = steps["Install and qualify the original RPM on Fedora"]
+        self.assertEqual(rpm["if"], "matrix.platform == 'linux-rpm'")
+        self.assertIn("fedora:44", rpm["run"])
+        self.assertIn("dnf -y install", rpm["run"])
+        self.assertIn("runuser -u acceptance -- dbus-run-session -- xvfb-run", rpm["run"])
+        self.assertIn("receipt-linux-rpm.json", rpm["run"])
+        self.assertNotIn("--nodeps", rpm["run"])
+
     def test_publish_step_order_and_key_cleanup(self):
         steps = self.jobs["publish"]["steps"]
         names = [step.get("name", "") for step in steps]
