@@ -142,6 +142,7 @@ def verify_package_signature(platform, package, app):
 
 
 def boot_and_probe(app, env, expected_version, expected_sha, log_path):
+    print("Boot", log_path.name, time.monotonic(), flush=True)
     with log_path.open("wb") as log:
         proc = subprocess.Popen(
             [str(item) for item in app],
@@ -175,6 +176,7 @@ def boot_and_probe(app, env, expected_version, expected_sha, log_path):
                     last_error = str(error)
                 time.sleep(0.5)
             require(cli is not None and details is not None, f"Readiness timeout: {last_error}")
+            print("Ready", log_path.name, time.monotonic(), flush=True)
             cli_output = command(cli_command(cli), env=env, timeout=20)
             cli_version = exact_nightly_version(cli_output, "nmem", expected_version)
             require(proc.poll() is None, "App exited during CLI verification")
@@ -193,6 +195,11 @@ def boot_and_probe(app, env, expected_version, expected_sha, log_path):
                 except ProcessLookupError:
                     pass
             proc.wait(timeout=20)
+            print("Stopped", log_path.name, time.monotonic(), flush=True)
+            for line in log_path.read_text(errors="replace").splitlines()[-60:]:
+                if re.search("error|panic|fail|backend|port|ready|restart|start|server", line, re.I) and not re.search("token|password|cookie|secret|auth|key", line, re.I):
+                    print(line[:220])
+
 
 
 def qualify_package(args):
