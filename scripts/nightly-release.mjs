@@ -6,6 +6,7 @@ import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { restrictedInbox } from './nightly-inbox.mjs';
 import { approvedManifest } from './nightly-manifest.mjs';
 import { desktopPlatforms } from './verify-controlled-desktop-update.mjs';
 
@@ -242,46 +243,14 @@ async function runCli(argv) {
   }
   if (action === 'upload-inbox') {
     const [manifestPath, packagesDir] = rest;
-    requireValid(Boolean(manifestPath && packagesDir),
-      'upload-inbox requires <manifest.json> <packages-dir>');
-    const bucket = process.env.NIGHTLY_INBOX_R2_BUCKET;
-    requireValid(
-      Boolean(bucket && process.env.CLOUDFLARE_ACCOUNT_ID
-        && process.env.NIGHTLY_INBOX_R2_ACCESS_KEY_ID
-        && process.env.NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY),
-      'Nightly R2 inbox credentials and bucket are required',
-    );
-    const { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand } =
-      await import('@aws-sdk/client-s3');
-    const client = new S3Client({
-      region: 'auto',
-      endpoint: `https://${process.env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      credentials: {
-        accessKeyId: process.env.NIGHTLY_INBOX_R2_ACCESS_KEY_ID,
-        secretAccessKey: process.env.NIGHTLY_INBOX_R2_SECRET_ACCESS_KEY,
-      },
-    });
+    requireValid(Boolean(manifestPath && packagesDir && rest[2]),
+      'upload-inbox requires <manifest.json> <packages-dir> <signature>');
     const manifestText = await readFile(manifestPath, 'utf8');
+    const signature = (await readFile(rest[2], 'utf8')).trim();
+    const approved = approvedManifest(manifestText, process.env);
     const uploaded = await uploadInbox({
-      manifestText,
-      settings: process.env,
-      packagesDir,
-      head: (Key) => client.send(new HeadObjectCommand({ Bucket: bucket, Key })),
-      get: async (Key) => (await client.send(new GetObjectCommand({ Bucket: bucket, Key }))).Body,
-      put: (Key, filePath, meta) => client.send(new PutObjectCommand({
-        Bucket: bucket,
-        Key,
-        Body: createReadStream(filePath),
-        ContentLength: meta.size,
-        ContentType: 'application/octet-stream',
-        ContentDisposition: `attachment; filename="${meta.filename.replace(/["\\]/g, '_')}"`,
-        Metadata: {
-          generation: meta.generation,
-          platform: meta.platform,
-          sha256: meta.sha256,
-          version: meta.version,
-        },
-      })),
+      manifestText, settings: process.env, packagesDir,
+      ...restrictedInbox(approved, signature, process.env),
     });
     console.log(JSON.stringify(uploaded));
     return;
