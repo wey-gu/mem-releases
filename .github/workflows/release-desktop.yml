@@ -1915,7 +1915,7 @@ jobs:
           set -euo pipefail
           RPM_DIR=src-tauri/target/release/bundle/rpm
           rm -rf "$RPM_DIR"
-          pnpm run tauri bundle --bundles rpm \
+          pnpm run tauri bundle --bundles rpm --no-binary-patching \
             --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"none","level":null}}}}}'
           mapfile -t rpms < <(find "$RPM_DIR" -name '*.rpm' -type f)
           if [[ "${#rpms[@]}" != "1" ]]; then
