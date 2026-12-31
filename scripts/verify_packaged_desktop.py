@@ -167,6 +167,29 @@ def bundled_server(resource_root, platform):
     return unique(candidates, "bundled server payload").resolve()
 
 
+def verify_native_pair(app, server, platform):
+    """Check installed bytes after Tauri's packaging and restoration of the build tree."""
+    if platform in ("mac", "mac_intel"):
+        return  # macOS uses a Team ID, not an exact executable digest.
+    manifest = server.with_name("hawdb-build-manifest.json")
+    require(manifest.is_file() and manifest.stat().st_size <= 1024 * 1024,
+            "Missing or oversized HawDB build manifest")
+    data = json.loads(manifest.read_bytes())
+
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    # The release AppImage uses AppRun -> usr/bin/nowledge-mem.
+    shell = digest(app.resolve(strict=True))
+    identity = ("windows" if platform == "win" else "linux") + "-sha256:" + shell
+    require(data.get("native_parent") == dict(kind="standalone", identity=identity, sha256=shell),
+            "Packaged Desktop does not match native_parent")
+    require(data.get("native_receiver") == dict(compiled_identity=identity,
+                                               bytes=server.stat().st_size, sha256=digest(server)),
+            "Packaged backend does not match native_receiver")
+
+
 def cli_command(path):
     if os.name == "nt" and path.suffix.lower() == ".cmd":
         return [os.environ["COMSPEC"], "/d", "/c", str(path), "--version"]
@@ -297,6 +320,7 @@ def verify(args):
     require(app_output == f"Nowledge Mem {args.version} ({args.platform})", f"App identity mismatch: {app_output!r}")
     rc_output = verify_app_release_stamp(app, args.platform, expected_rc, env)
     server = bundled_server(resources, args.platform)
+    verify_native_pair(app[0], server, args.platform)
     server_output = command([server, "--version"], env=env, timeout=20)
     validate_server_output(server_output, args.version, args.source_sha)
     log_path = work / "app.log"
