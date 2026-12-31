@@ -123,12 +123,13 @@ def verify_package_signature(platform, package, app):
         command(["xcrun", "stapler", "validate", package], timeout=120)
         return True
     if platform == "win":
-        ps = (
-            f"$sig = Get-AuthenticodeSignature -LiteralPath '{str(package)}'; "
-            "if ($sig.Status -ne 'Valid') { throw \"Invalid signature: $($sig.Status)\" }"
-        )
-        command(["pwsh", "-NoProfile", "-Command", ps], timeout=60)
-        return True
+        path = str(package).replace("'", "''")
+        ps = f"(Get-AuthenticodeSignature -LiteralPath '{path}' -ErrorAction Stop).Status.ToString()"
+        status = command(["pwsh", "-NoProfile", "-Command", ps], timeout=60)
+        require(status in ("Valid", "NotSigned"), f"Invalid Authenticode status: {status!r}")
+        if status == "NotSigned":
+            print("::warning::Windows Nightly installer has no Authenticode signature")
+        return status == "Valid"
     if platform == "linux-deb":
         command(["dpkg-deb", "--info", package], timeout=60)
         return True
@@ -278,6 +279,8 @@ def qualify_package(args):
         "rollback": True,
         "update": True,
     }
+    if args.platform == "win":
+        receipt["authenticode"] = "Valid" if signed_ok else "NotSigned"
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 

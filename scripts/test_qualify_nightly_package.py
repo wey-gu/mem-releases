@@ -6,12 +6,23 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qualify_nightly_package as qnp
 
 
 class QualifyNightlyPackageTest(unittest.TestCase):
+    def test_windows_authenticode_status(self):
+        for status in ("NotSigned", "Valid", "HashMismatch", "NotTrusted", "UnknownError", ""):
+            with self.subTest(status=status), patch.object(qnp, "command", return_value=status):
+                if status in ("NotSigned", "Valid"):
+                    result = qnp.verify_package_signature("win", Path("setup.exe"), None)
+                    self.assertIs(result, status == "Valid")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        qnp.verify_package_signature("win", Path("setup.exe"), None)
+
     def test_exact_nightly_version_requires_allocated_generation(self):
         version = "0.10.145-nightly.20261225.3"
         self.assertEqual(qnp.exact_nightly_version(f"nmem {version}", "nmem", version), version)
