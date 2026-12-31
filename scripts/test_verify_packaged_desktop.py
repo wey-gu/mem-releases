@@ -544,7 +544,7 @@ class NativePairContract(unittest.TestCase):
         self.write(native_parent=self.parent, native_receiver=self.receiver)
         self.check(launcher)
         self.app.unlink()
-        with self.assertRaises((RuntimeError, OSError)):
+        with self.assertRaises(RuntimeError):
             self.check(launcher)
 
     def test_macos_skips_digest_pairing(self):
@@ -552,7 +552,11 @@ class NativePairContract(unittest.TestCase):
             self.check(platform=platform)  # no manifest present
 
     def test_malformed_or_oversized_manifest_raises_runtime_error(self):
-        for raw in (b"{", b"[]", b"null", b" " * (1024 * 1024 + 1)):
+        valid = json.dumps(dict(native_parent=self.parent, native_receiver=self.receiver)).encode()
+        self.manifest.write_bytes(valid + b" " * (1024 * 1024))  # valid JSON, only the size is wrong
+        with self.assertRaisesRegex(RuntimeError, "oversized"):
+            self.check()
+        for raw in (b"{", b"[]", b"null", b"[" * 100000, b"\xff"):
             with self.subTest(size=len(raw)):
                 self.manifest.write_bytes(raw)
                 with self.assertRaises(RuntimeError):

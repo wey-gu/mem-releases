@@ -176,7 +176,7 @@ def verify_native_pair(app, server, platform):
             "Missing or oversized HawDB build manifest")
     try:
         data = json.loads(manifest.read_bytes())
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise RuntimeError(f"Malformed HawDB build manifest: {error}") from None
     require(isinstance(data, dict), "Malformed HawDB build manifest")
 
@@ -185,7 +185,10 @@ def verify_native_pair(app, server, platform):
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
     # The release AppImage uses AppRun -> usr/bin/nowledge-mem.
-    shell = digest(app.resolve(strict=True))
+    try:
+        shell = digest(app.resolve(strict=True))
+    except OSError as error:
+        raise RuntimeError(f"Packaged Desktop executable is unreadable: {error}") from None
     identity = ("windows" if platform == "win" else "linux") + "-sha256:" + shell
     require(data.get("native_parent") == dict(kind="standalone", identity=identity, sha256=shell),
             "Packaged Desktop does not match native_parent")
