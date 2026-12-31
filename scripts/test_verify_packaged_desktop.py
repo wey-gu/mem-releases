@@ -378,6 +378,7 @@ class ProducerFailureContract(unittest.TestCase):
                         'nmem 0.10.104']
         patches = {
             'installed_app': {'return_value': ([root/'App'], root, {})},
+            'verify_native_pair': {},
             'bundled_server': {'return_value': root/'server'},
             'installed_cli': {'return_value': root/'nmem'},
             'command': {'side_effect': self.outputs},
@@ -403,6 +404,13 @@ class ProducerFailureContract(unittest.TestCase):
         receipt = json.loads(self.args.receipt.read_text())
         self.assertTrue(receipt['passed'])
         self.assertEqual(receipt['source_sha'], self.sha)
+
+    def test_pair_failure_blocks_receipt_before_launch(self):
+        self.mocks['verify_native_pair'].side_effect = RuntimeError("native_parent mismatch")
+        with self.assertRaisesRegex(RuntimeError, "native_parent mismatch"):
+            verify(self.args)
+        self.mocks['subprocess.Popen'].assert_not_called()
+        self.assertFalse(self.args.receipt.exists())
 
     def test_windows_registration_mismatch_never_writes_success(self):
         self.args.platform = 'win'
@@ -473,6 +481,38 @@ class SourceCheckoutTests(unittest.TestCase):
             git("commit", "--allow-empty", "-qm", "Unrelated source")
             with self.assertRaisesRegex(RuntimeError, "Mem source tag or checkout mismatch"):
                 verify_source_checkout(checkout, release_tag, expected)
+
+
+class NativePairContract(unittest.TestCase):
+    def test_final_package_bytes_must_match_both_pins(self):
+        import hashlib
+        from verify_packaged_desktop import verify_native_pair
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, server = root / "app", root / "server"
+            app.write_bytes(b"desktop")
+            server.write_bytes(b"backend")
+            manifest = root / "hawdb-build-manifest.json"
+            digest = hashlib.sha256(b"desktop").hexdigest()
+            for platform in ("linux-deb", "linux-rpm", "linux-appimage", "win"):
+                with self.subTest(platform=platform):
+                    identity = ("windows" if platform == "win" else "linux") + "-sha256:" + digest
+                    parent = dict(kind="standalone", identity=identity, sha256=digest)
+                    receiver = dict(compiled_identity=identity, bytes=7, sha256=hashlib.sha256(b"backend").hexdigest())
+                    def check(**fields):
+                        manifest.write_text(json.dumps(fields))
+                        verify_native_pair(app, server, platform)
+                    check(native_parent=parent, native_receiver=receiver)
+                    for invalid in ({}, dict(native_parent=parent),
+                                    dict(native_parent=parent, native_receiver=dict(receiver, compiled_identity="other"))):
+                        with self.assertRaises(RuntimeError):
+                            check(**invalid)
+                    for file in (app, server):
+                        original = file.read_bytes()
+                        file.write_bytes(original.upper())
+                        with self.assertRaises(RuntimeError):
+                            check(native_parent=parent, native_receiver=receiver)
+                        file.write_bytes(original)
 
 
 if __name__ == "__main__":
