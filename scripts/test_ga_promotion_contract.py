@@ -855,7 +855,7 @@ class GAPromotionContractTest(unittest.TestCase):
         self.assertLess(core_upload, rpm_step, "RPM must not delay or block DEB/AppImage")
         self.assertLess(rpm_step, rpm_upload)
         rpm = linux[rpm_step:]
-        self.assertIn("pnpm run tauri bundle --bundles rpm", rpm)
+        self.assertIn("pnpm run tauri bundle --bundles rpm --no-binary-patching", rpm)
         # The release pipeline, not the source ref, decides RPM compression:
         # a pre-#7113 source says gzip and timed out (v0.10.102-rc1).
         override = re.search(r"--config '([^']+)'", rpm.split("\n      - ", 1)[0])
