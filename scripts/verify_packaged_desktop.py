@@ -174,7 +174,11 @@ def verify_native_pair(app, server, platform):
     manifest = server.with_name("hawdb-build-manifest.json")
     require(manifest.is_file() and manifest.stat().st_size <= 1024 * 1024,
             "Missing or oversized HawDB build manifest")
-    data = json.loads(manifest.read_bytes())
+    try:
+        data = json.loads(manifest.read_bytes())
+    except ValueError as error:
+        raise RuntimeError(f"Malformed HawDB build manifest: {error}") from None
+    require(isinstance(data, dict), "Malformed HawDB build manifest")
 
     def digest(path):
         with path.open("rb") as stream:
@@ -185,7 +189,10 @@ def verify_native_pair(app, server, platform):
     identity = ("windows" if platform == "win" else "linux") + "-sha256:" + shell
     require(data.get("native_parent") == dict(kind="standalone", identity=identity, sha256=shell),
             "Packaged Desktop does not match native_parent")
-    require(data.get("native_receiver") == dict(compiled_identity=identity,
+    receiver = data.get("native_receiver")
+    require(isinstance(receiver, dict) and type(receiver.get("bytes")) is int,
+            "Packaged backend does not match native_receiver")
+    require(receiver == dict(compiled_identity=identity,
                                                bytes=server.stat().st_size, sha256=digest(server)),
             "Packaged backend does not match native_receiver")
 
@@ -316,11 +323,12 @@ def verify(args):
     app, resources, package_env = installed_app(args, work)
     windows_registration = windows_package_registration(app[0], args.version) if args.platform == "win" else None
     env.update(package_env)
+    # Hash the installed pair before executing either binary.
+    server = bundled_server(resources, args.platform)
+    verify_native_pair(app[0], server, args.platform)
     app_output = command([*app, "--version"], env=env, timeout=20)
     require(app_output == f"Nowledge Mem {args.version} ({args.platform})", f"App identity mismatch: {app_output!r}")
     rc_output = verify_app_release_stamp(app, args.platform, expected_rc, env)
-    server = bundled_server(resources, args.platform)
-    verify_native_pair(app[0], server, args.platform)
     server_output = command([server, "--version"], env=env, timeout=20)
     validate_server_output(server_output, args.version, args.source_sha)
     log_path = work / "app.log"

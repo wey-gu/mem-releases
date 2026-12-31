@@ -410,6 +410,7 @@ class ProducerFailureContract(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "native_parent mismatch"):
             verify(self.args)
         self.mocks['subprocess.Popen'].assert_not_called()
+        self.mocks['command'].assert_not_called()
         self.assertFalse(self.args.receipt.exists())
 
     def test_windows_registration_mismatch_never_writes_success(self):
@@ -513,6 +514,56 @@ class NativePairContract(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             check(native_parent=parent, native_receiver=receiver)
                         file.write_bytes(original)
+
+    def setUp(self):
+        import hashlib
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        self.app, self.server = root / "usr-bin-app", root / "server"
+        self.app.write_bytes(b"desktop")
+        self.server.write_bytes(b"backend")
+        self.manifest = root / "hawdb-build-manifest.json"
+        digest = hashlib.sha256(b"desktop").hexdigest()
+        identity = "linux-sha256:" + digest
+        self.parent = dict(kind="standalone", identity=identity, sha256=digest)
+        self.receiver = dict(compiled_identity=identity, bytes=7, sha256=hashlib.sha256(b"backend").hexdigest())
+
+    def check(self, app=None, platform="linux-appimage"):
+        from verify_packaged_desktop import verify_native_pair
+        verify_native_pair(app or self.app, self.server, platform)
+
+    def write(self, **fields):
+        self.manifest.write_text(json.dumps(fields))
+
+    def test_apprun_symlink_is_resolved_to_executable(self):
+        if os.name == "nt":
+            self.skipTest("symlinks need privileges on Windows")
+        launcher = self.app.with_name("AppRun")
+        launcher.symlink_to(self.app.name)
+        self.write(native_parent=self.parent, native_receiver=self.receiver)
+        self.check(launcher)
+        self.app.unlink()
+        with self.assertRaises((RuntimeError, OSError)):
+            self.check(launcher)
+
+    def test_macos_skips_digest_pairing(self):
+        for platform in ("mac", "mac_intel"):
+            self.check(platform=platform)  # no manifest present
+
+    def test_malformed_or_oversized_manifest_raises_runtime_error(self):
+        for raw in (b"{", b"[]", b"null", b" " * (1024 * 1024 + 1)):
+            with self.subTest(size=len(raw)):
+                self.manifest.write_bytes(raw)
+                with self.assertRaises(RuntimeError):
+                    self.check()
+
+    def test_receiver_bytes_must_be_an_integer(self):
+        for value in (True, 7.0, "7"):
+            with self.subTest(value=value):
+                self.write(native_parent=self.parent, native_receiver=dict(self.receiver, bytes=value))
+                with self.assertRaises(RuntimeError):
+                    self.check()
 
 
 if __name__ == "__main__":
