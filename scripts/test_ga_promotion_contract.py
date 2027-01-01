@@ -150,7 +150,8 @@ class GAPromotionContractTest(unittest.TestCase):
 
     def test_release_bundle_commands_select_public_production_channel(self):
         for name, expected_bash, expected_powershell in (
-            ("release-desktop.yml", 4, 2),
+            ("release-desktop.yml", 5, 1),
+            ("release-nightly.yml", 4, 0),
             ("test-windows-bazel.yml", 1, 0),
         ):
             workflow = (ROOT / ".github" / "workflows" / name).read_text()
@@ -159,13 +160,10 @@ class GAPromotionContractTest(unittest.TestCase):
             self.assertEqual(len(powershell_calls), expected_powershell, name)
             for args in bash_calls:
                 with self.subTest(workflow=name, args=args):
-                    self.assertNotIn("--bazel-hawdb-server", args, "Production cannot unconditionally pass --bazel-hawdb-server")
-                    # The macOS x86_64 leg drops the Bazel public binaries only
-                    # when cross-compiled on Apple Silicon (the script refuses
-                    # them for a non-native target); see the x86_64 test below.
-                    self.assertTrue("--bazel-public-binaries" in args
-                                    or (args[-1] == '${bazel_flag:+$bazel_flag}'
-                                        and "x86_64-apple-darwin" in args), args)
+                    target = args[args.index("--target") + 1]
+                    self.assertEqual(args.count("--bazel-hawdb-server"), int("--gpu" not in args))
+                    if target != "x86_64-pc-windows-msvc":
+                        self.assertIn("--bazel-public-binaries", args)
                     self.assertIn("--channel", args)
                     self.assertEqual(sum(arg == "--channel" or arg.startswith("--channel=")
                                          for arg in args), 1, "Production channel must be unique")
@@ -177,23 +175,35 @@ class GAPromotionContractTest(unittest.TestCase):
                                          for arg in args), 1, "Production channel must be unique")
                     self.assertEqual(args[args.index("-Channel") + 1], "production")
 
-    def test_bazel_hawdb_server_is_scoped_to_bench_and_nightly_native_cpu(self):
+    def test_native_cpu_releases_build_the_server_with_bazel(self):
         bench = workflow_text("macos-self-hosted-bench.yml")
         self.assertIn('"mini-arm64-bazel-server"', bench)
         self.assertIn('"intel-x86_64-bazel-server"', bench)
         self.assertIn('"bundle_flags": "--bazel-public-binaries --bazel-hawdb-server"', bench)
         self.assertIn('[[ "$minos" == "12.0" ]]', bench)
 
-        release = workflow_text("release-desktop.yml")
-        guard = 'if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q \'release-macos-server\' scripts/build-rust-bundle.sh; then'
-        for job in ("build-macos-arm64", "build-linux-deb-appimage"):
-            section = job_section(release, job)
-            self.assertIn(guard, section, f"{job} must gate --bazel-hawdb-server to nightlies with release-macos-server support")
-            self.assertIn('bazel_server_flag="--bazel-hawdb-server"', section)
-            self.assertIn('${bazel_server_flag:+"$bazel_server_flag"}', section)
-        for job in ("build-macos-x86_64", "build-linux-vulkan", "build-windows", "build-windows-vulkan"):
-            section = job_section(release, job)
-            self.assertNotIn("--bazel-hawdb-server", section, f"{job} must not enable --bazel-hawdb-server")
+        for name, linux in (("release-desktop.yml", "build-linux-deb-appimage"),
+                            ("release-nightly.yml", "build-linux")):
+            workflow = workflow_text(name)
+            for job, target in (("build-macos-arm64", "aarch64-apple-darwin"),
+                                ("build-macos-x86_64", "x86_64-apple-darwin"),
+                                (linux, "x86_64-unknown-linux-gnu")):
+                section = job_section(workflow, job)
+                calls, _ = bundle_arguments(section)
+                self.assertEqual(calls, [["--channel", "production", "--target", target,
+                                          "--bazel-public-binaries", "--bazel-hawdb-server"]], job)
+                self.assertNotIn("bazel_server_flag", section)
+            self.assertIn("tauri bundle --bundles rpm --no-binary-patching", job_section(workflow, linux))
+        for name, job in (("release-desktop.yml", "build-windows"),
+                          ("release-nightly.yml", "build-windows"),
+                          ("test-windows-bazel.yml", "build-windows-bazel")):
+            section = job_section(workflow_text(name), job)
+            self.assertIn("bazel-contrib/setup-bazel@", section)
+            self.assertEqual(bundle_arguments(section)[0], [
+                ["--channel", "production", "--target", "x86_64-pc-windows-msvc", "--bazel-hawdb-server"]
+            ])
+        for job in ("build-linux-vulkan", "build-windows-vulkan"):
+            self.assertNotIn("--bazel-hawdb-server", job_section(workflow_text("release-desktop.yml"), job))
 
     def test_bundle_arguments_admitted_by_recorded_product_source(self):
         source_root = os.environ.get("NMEM_RELEASE_SOURCE_ROOT")
@@ -208,20 +218,22 @@ class GAPromotionContractTest(unittest.TestCase):
         self.assertIn(marker, source, "Source admission boundary changed; review the extraction")
         admission = source.split(marker, 1)[0]
         probe = admission + '\nprintf "admitted:%s:%s:%s\\n" "$CHANNEL" "$BAZEL_PUBLIC_BINARIES" "$BAZEL_HAWDB_SERVER"\n'
-        for name in ("release-desktop.yml", "test-windows-bazel.yml"):
+        for name in ("release-desktop.yml", "release-nightly.yml", "test-windows-bazel.yml"):
             workflow = (ROOT / ".github" / "workflows" / name).read_text()
             for args in bundle_arguments(workflow)[0]:
                 with self.subTest(workflow=name, args=args):
                     result = subprocess.run(["bash", "-c", probe, "bundle-admission", *args],
                                             capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines()[-1], "admitted:production:true:false")
+                    public = "true" if "--bazel-public-binaries" in args else "false"
+                    server = "true" if "--bazel-hawdb-server" in args else "false"
+                    self.assertEqual(result.stdout.splitlines()[-1], f"admitted:production:{public}:{server}")
                     rejected = subprocess.run(
-                        ["bash", "-c", probe, "bundle-admission", *args, "--bazel-hawdb-server"],
+                        ["bash", "-c", probe, "bundle-admission", *args, "--channel", "invalid"],
                         capture_output=True, text=True, check=False,
                     )
                     self.assertNotEqual(rejected.returncode, 0)
-                    self.assertIn("requires --channel nightly", rejected.stderr)
+                    self.assertIn("Unknown --channel value", rejected.stdout + rejected.stderr)
 
     def test_public_hawdb_does_not_require_private_credentials(self):
         workflows = ("release-desktop.yml", "test-windows-bazel.yml", "build-rust-bundle.yml")
@@ -833,10 +845,6 @@ class GAPromotionContractTest(unittest.TestCase):
                                        ("self-hosted", "Windows", False), ("github-hosted", "Windows", True)):
             self.assertEqual(github_expr(sccache["if"], {"runner.environment": env, "runner.os": os_name}),
                              expected, (env, os_name))
-        x86_build = next(s for s in jobs["build-macos-x86_64"]["steps"]
-                         if str(s.get("name", "")).startswith("Build (x86_64"))["run"]
-        self.assertIn('if [[ "$(uname -m)" == arm64 ]]; then bazel_flag=; fi', x86_build)
-        self.assertIn("bazel_flag=--bazel-public-binaries\n", x86_build)
 
     def test_rpm_is_bundled_from_the_deb_appimage_build(self):
         workflow = (

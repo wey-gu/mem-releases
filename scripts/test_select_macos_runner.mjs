@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { selectRunner, resolveRunner, SELF_HOSTED, HOSTED } from './select-macos-runner.mjs';
 const mini = { name: 'mac-mini-m4', status: 'online', busy: false, labels: SELF_HOSTED.map(name => ({ name })) };
 const hosted = { ...HOSTED, selfHosted: false };
-const selfHosted = { arm64: SELF_HOSTED, x86_64: SELF_HOSTED, selfHosted: true };
+const selfHosted = { arm64: SELF_HOSTED, x86_64: HOSTED.x86_64, selfHosted: true };
 
-test('auto picks the online mini for both legs, busy or not', () => {
+test('auto picks the online mini only for arm64, busy or not', () => {
   assert.deepEqual(selectRunner('auto', [mini]), selfHosted);
   assert.deepEqual(selectRunner('auto', [{ ...mini, busy: true }]), selfHosted);
 });
@@ -38,7 +38,7 @@ test('explicit modes never query the inventory', async () => {
     await resolveRunner(mode, 'secret', 'a/b', () => assert.fail('queried'));
 });
 
-test('Japan runner can serve both legs without the lab runner', () => {
+test('Japan runner can serve arm64 without the lab runner', () => {
   const japan = { ...mini, name: 'mac-mini-jp' };
   assert.deepEqual(selectRunner('auto', [japan]), selfHosted);
   assert.deepEqual(selectRunner('auto', [{ ...mini, status: 'offline' }, japan]), selfHosted);

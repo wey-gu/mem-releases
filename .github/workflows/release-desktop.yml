@@ -98,7 +98,7 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: "macOS runners: auto uses the Mac mini pool when either runner is online, otherwise GitHub; hosted/self-hosted force a choice."
+        description: "Choose the arm64 runner. Intel builds always use macos-15-intel."
         required: false
         type: choice
         options: [auto, hosted, self-hosted]
@@ -219,8 +219,8 @@ jobs:
           done
 
 
-  # Both Apple Silicon runners can build either leg. GitHub can assign them
-  # concurrently, or queue both on one machine when the other is offline.
+  # Only arm64 can use the Apple Silicon pool. The Bazel server needs
+  # a native host, so the Intel job always runs on macos-15-intel.
   # Auto falls back to hosted macOS if neither matches or inventory fails.
   select-macos-runner:
     if: ${{ inputs.windows_only != true }}
@@ -511,8 +511,8 @@ jobs:
   # -----------------------------------------------------------------------
   # NOTE: the former NON-GATING `rust-backend` companion job (strangler
   # Phase 1, via build-rust-bundle.yml) has been retired. 0.10.0 desktop
-  # ships RUST-ONLY: each of the five build jobs below now builds its own
-  # native Rust payload in-place (Unix uses Bazel; Windows uses Cargo)
+  # ships RUST-ONLY: each job builds its own native Rust payload
+  # (Bazel for CPU servers, Cargo for Vulkan and Windows CLIs)
   # and bundles it through Tauri's resources, so a separate companion
   # artifact job is no longer needed.
   # -----------------------------------------------------------------------
@@ -913,14 +913,7 @@ jobs:
           unset APPLE_CERTIFICATE
           unset APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          # Qualify --bazel-hawdb-server on nightlies once the source checkout
-          # carries the macOS release-parity profile (size opt + minos + dSYM);
-          # RC and GA releases stay on Cargo until qualification completes.
-          bazel_server_flag=""
-          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
-            bazel_server_flag="--bazel-hawdb-server"
-          fi
-          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
+          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries --bazel-hawdb-server
           ./scripts/build-macos.sh --arch arm64 --skip-python
 
       - name: Locate + rename DMG
@@ -1159,7 +1152,7 @@ jobs:
       # The x86_64-apple-darwin target is already installed by the
       # dtolnay/rust-toolchain step above; ensure it explicitly here too.
       # ladybug C++20 P0960 (construct_at) needs clang 16+ (Xcode 16+); pick the
-      # newest installed Xcode so the cross-compiled C++ deps build.
+      # newest installed Xcode so the C++ deps build.
       - name: Use Xcode 16+ (ladybug C++20 construct_at needs clang 16+)
         run: |
           newest=$(ls -d /Applications/Xcode_1[6-9]*.app /Applications/Xcode_2*.app 2>/dev/null | sort -V | tail -1)
@@ -1186,12 +1179,7 @@ jobs:
           unset APPLE_CERTIFICATE
           unset APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          # build-rust-bundle.sh builds the Bazel public binaries only for the
-          # host target; cross-compiled from Apple Silicon (the self-hosted
-          # Mac mini), every binary comes from Cargo.
-          bazel_flag=--bazel-public-binaries
-          if [[ "$(uname -m)" == arm64 ]]; then bazel_flag=; fi
-          ./scripts/build-rust-bundle.sh --channel production --target x86_64-apple-darwin ${bazel_flag:+"$bazel_flag"}
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-apple-darwin --bazel-public-binaries --bazel-hawdb-server
           ./scripts/build-macos.sh --arch x86_64 --skip-python
 
       - name: Locate + rename DMG
@@ -1529,12 +1517,17 @@ jobs:
         run: |
           & (Join-Path $env:USERPROFILE 'ci-tools\Prepare-CacheDiagnostics.ps1')
 
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
       - name: Build Rust backend bundle (Windows)
         working-directory: nowledge-graph
-        shell: pwsh
-        # Restore the Cargo entry point used by the successful v0.10.91-rc2
-        # Windows build. Bazel validation lives in test-windows-bazel.yml.
-        run: .\scripts\build-rust-bundle.ps1 -Channel production -Target x86_64-pc-windows-msvc
+        shell: bash
+        env:
+          MSYS2_ARG_CONV_EXCL: "//;--@nmem_server_src//:"
+        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-pc-windows-msvc --bazel-hawdb-server
 
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
@@ -1799,14 +1792,7 @@ jobs:
         working-directory: nowledge-graph
         run: |
           set -euo pipefail
-          # Qualify --bazel-hawdb-server on nightlies once the source checkout
-          # carries the unified Bazel server release-parity profile; RC and GA
-          # releases stay on Cargo until qualification completes.
-          bazel_server_flag=""
-          if [[ "${{ needs.meta.outputs.is_nightly }}" == "true" ]] && grep -q 'release-macos-server' scripts/build-rust-bundle.sh; then
-            bazel_server_flag="--bazel-hawdb-server"
-          fi
-          ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries --bazel-hawdb-server
 
       - name: Build .deb + .AppImage (Tauri native)
         working-directory: nowledge-graph
