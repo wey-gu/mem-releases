@@ -337,6 +337,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
           targets: aarch64-apple-darwin
@@ -577,6 +585,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
           targets: x86_64-apple-darwin
@@ -683,6 +699,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
           targets: x86_64-pc-windows-msvc
@@ -797,6 +821,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
       - name: Initialize Rust path dependencies
         shell: bash
@@ -819,8 +851,29 @@ jobs:
       - name: Build Rust backend bundle (Linux x86_64)
         working-directory: nowledge-graph
         run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries
+      # A MyGo source (nowledge-co/mem#16898) carries its own desktop bundler,
+      # scripts/desktop-bundle/cli.mjs; a Tauri source does not. The Tauri
+      # steps below run unchanged for a Tauri source; a MyGo source takes the
+      # one-pass steps instead.
+      - name: Detect desktop shell
+        id: shell
+        working-directory: nowledge-graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/desktop-bundle/cli.mjs ]]; then kind=mygo; else kind=tauri; fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "Desktop shell: $kind"
+
+      - name: Install the MyGo bundler's AppImage tool
+        if: steps.shell.outputs.kind == 'mygo'
+        run: |
+          sudo apt-get install -y squashfs-tools
+          mksquashfs -version | head -1
+
       - name: Build .deb + .AppImage + .rpm (Tauri native)
         id: locate
+        if: steps.shell.outputs.kind == 'tauri'
         working-directory: nowledge-graph
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -865,25 +918,62 @@ jobs:
             echo "rpm=$OUT_RPM"
           } >> "$GITHUB_OUTPUT"
 
+      # One compile: the bundler writes the deb, rpm (rpmbuild, zstd as the
+      # source configures it) and AppImage (with AppRun's libgomp fallback)
+      # from the same binaries. No deb-to-AppImage repack, no second bundling.
+      - name: Build .deb + .AppImage + .rpm (MyGo desktop bundler)
+        id: locate_mygo
+        if: steps.shell.outputs.kind == 'mygo'
+        working-directory: nowledge-graph
+        run: |
+          set -euo pipefail
+          umask 022
+          chmod -R a+rX rust-backend 2>/dev/null || true
+          BUNDLE=src-tauri/target/release/bundle
+          rm -rf "$BUNDLE/deb" "$BUNDLE/rpm" "$BUNDLE/appimage"
+          ./scripts/build-linux-packages.sh --deb --rpm --appimage
+          one() {
+            mapfile -t found < <(find "$BUNDLE/$1" -name "*.$2" -type f)
+            [[ "${#found[@]}" == "1" ]] || { echo "::error::Expected exactly one .$2; found ${#found[@]}" >&2; exit 1; }
+            echo "${found[0]}"
+          }
+          DEB="$(one deb deb)"
+          APP="$(one appimage AppImage)"
+          RPM="$(one rpm rpm)"
+          OUT_DEB="$RUNNER_TEMP/Nowledge Mem_${VERSION}_amd64.deb"
+          OUT_APP="$RUNNER_TEMP/Nowledge Mem_${VERSION}_amd64.AppImage"
+          OUT_RPM="$RUNNER_TEMP/$(basename "$RPM")"
+          mv -f "$DEB" "$OUT_DEB"
+          mv -f "$APP" "$OUT_APP"
+          mv -f "$RPM" "$OUT_RPM"
+          ./scripts/verify-linux-package.sh "$OUT_DEB"
+          ./scripts/verify-linux-package.sh "$OUT_APP"
+          ./scripts/verify-linux-package.sh "$OUT_RPM"
+          {
+            echo "deb=$OUT_DEB"
+            echo "appimage=$OUT_APP"
+            echo "rpm=$OUT_RPM"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload Nightly build artifact (linux-deb)
         uses: actions/upload-artifact@v4
         with:
           name: nightly-build-linux-deb
-          path: ${{ steps.locate.outputs.deb }}
+          path: ${{ steps.locate.outputs.deb || steps.locate_mygo.outputs.deb }}
           if-no-files-found: error
           retention-days: 7
       - name: Upload Nightly build artifact (linux-appimage)
         uses: actions/upload-artifact@v4
         with:
           name: nightly-build-linux-appimage
-          path: ${{ steps.locate.outputs.appimage }}
+          path: ${{ steps.locate.outputs.appimage || steps.locate_mygo.outputs.appimage }}
           if-no-files-found: error
           retention-days: 7
       - name: Upload Nightly build artifact (linux-rpm)
         uses: actions/upload-artifact@v4
         with:
           name: nightly-build-linux-rpm
-          path: ${{ steps.locate.outputs.rpm }}
+          path: ${{ steps.locate.outputs.rpm || steps.locate_mygo.outputs.rpm }}
           if-no-files-found: error
           retention-days: 7
 

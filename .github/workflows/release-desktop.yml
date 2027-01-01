@@ -668,6 +668,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1029,6 +1037,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1314,6 +1330,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1740,6 +1764,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
 
@@ -1808,7 +1840,28 @@ jobs:
           fi
           ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries ${bazel_server_flag:+"$bazel_server_flag"}
 
+      # A MyGo source (nowledge-co/mem#16898) carries its own desktop bundler,
+      # scripts/desktop-bundle/cli.mjs; a Tauri source does not. The Tauri
+      # steps below run unchanged for a Tauri source; a MyGo source takes the
+      # one-pass steps instead.
+      - name: Detect desktop shell
+        id: shell
+        working-directory: nowledge-graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/desktop-bundle/cli.mjs ]]; then kind=mygo; else kind=tauri; fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "Desktop shell: $kind"
+
+      - name: Install the MyGo bundler's AppImage tool
+        if: steps.shell.outputs.kind == 'mygo'
+        run: |
+          sudo apt-get install -y squashfs-tools
+          mksquashfs -version | head -1
+
       - name: Build .deb + .AppImage (Tauri native)
+        if: steps.shell.outputs.kind == 'tauri'
         working-directory: nowledge-graph
         # APPIMAGE_EXTRACT_AND_RUN=1 is belt-and-suspenders next to the
         # libfuse2 install above: it makes inner AppImages extract their
@@ -1839,6 +1892,19 @@ jobs:
           chmod +x "$TOOL"
           mkdir -p src-tauri/target/release/bundle/appimage
           ARCH=x86_64 "$TOOL" "$APPDIR" "src-tauri/target/release/bundle/appimage/Nowledge Mem_${VERSION}_amd64.AppImage"
+
+      # One compile: the bundler writes the deb and the AppImage (with
+      # AppRun's libgomp fallback) from the same binaries, into the paths
+      # `Locate artifacts` reads. The RPM below is bundled from them too.
+      - name: Build .deb + .AppImage (MyGo desktop bundler)
+        if: steps.shell.outputs.kind == 'mygo'
+        working-directory: nowledge-graph
+        run: |
+          set -euo pipefail
+          umask 022
+          chmod -R a+rX rust-backend 2>/dev/null || true
+          rm -rf src-tauri/target/release/bundle/deb src-tauri/target/release/bundle/appimage
+          ./scripts/build-linux-packages.sh --deb --appimage
 
       - name: Locate artifacts
         id: locate
@@ -1915,8 +1981,16 @@ jobs:
           set -euo pipefail
           RPM_DIR=src-tauri/target/release/bundle/rpm
           rm -rf "$RPM_DIR"
+          if [[ "${{ steps.shell.outputs.kind }}" == "mygo" ]]; then
+            # Bundle-only: reuses the binaries above. rpmbuild compresses the
+            # payload with parallel zstd as the source configures it (level
+            # 12: about 80 s for the 256 MB rpm, against a 20-minute step
+            # timeout), so no uncompressed override.
+            node scripts/desktop-bundle/cli.mjs bundle --bundles rpm
+          else
           pnpm run tauri bundle --bundles rpm --no-binary-patching \
             --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"none","level":null}}}}}'
+          fi
           mapfile -t rpms < <(find "$RPM_DIR" -name '*.rpm' -type f)
           if [[ "${#rpms[@]}" != "1" ]]; then
             echo "::error::Expected exactly one .rpm; found ${#rpms[@]}"
@@ -2010,6 +2084,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -2280,6 +2362,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A MyGo source (desktop-bundle/cli.mjs present) compiles the Go
+      # desktop shell; a Tauri source has no cli.mjs and skips this step.
+      - name: Set up Go (MyGo source only)
+        if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
 
@@ -2338,7 +2428,28 @@ jobs:
         working-directory: nowledge-graph
         run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --gpu vulkan --bazel-public-binaries
 
+      # A MyGo source (nowledge-co/mem#16898) carries its own desktop bundler,
+      # scripts/desktop-bundle/cli.mjs; a Tauri source does not. The Tauri
+      # steps below run unchanged for a Tauri source; a MyGo source takes the
+      # one-pass steps instead.
+      - name: Detect desktop shell
+        id: shell
+        working-directory: nowledge-graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/desktop-bundle/cli.mjs ]]; then kind=mygo; else kind=tauri; fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "Desktop shell: $kind"
+
+      - name: Install the MyGo bundler's AppImage tool
+        if: steps.shell.outputs.kind == 'mygo'
+        run: |
+          sudo apt-get install -y squashfs-tools
+          mksquashfs -version | head -1
+
       - name: Build .deb + .AppImage (Tauri native)
+        if: steps.shell.outputs.kind == 'tauri'
         working-directory: nowledge-graph
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -2360,6 +2471,19 @@ jobs:
           exec "$HOME/.cache/tauri/appimagetool.real" "$@"
           WRAP
           chmod +x "$HOME/.cache/tauri/appimagetool"
+          ./scripts/build-linux-packages.sh --deb --appimage
+
+      # Same one compile as the CPU job. The repack below works on this
+      # AppImage too, and its AppRun puts usr/lib on LD_LIBRARY_PATH when the
+      # system has no libvulkan.so.1, so the bundled loader is found.
+      - name: Build .deb + .AppImage (MyGo desktop bundler)
+        if: steps.shell.outputs.kind == 'mygo'
+        working-directory: nowledge-graph
+        run: |
+          set -euo pipefail
+          umask 022
+          chmod -R a+rX rust-backend 2>/dev/null || true
+          rm -rf src-tauri/target/release/bundle/deb src-tauri/target/release/bundle/appimage
           ./scripts/build-linux-packages.sh --deb --appimage
 
       # Bundle libvulkan.so.1 into the AppImage so it self-contains the loader
