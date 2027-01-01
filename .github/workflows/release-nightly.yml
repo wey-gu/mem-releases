@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: "macOS runners: auto prefers the online Mac mini, otherwise GitHub-hosted."
+        description: "Choose the arm64 runner. Intel builds always use macos-15-intel."
         required: false
         type: choice
         options:
@@ -481,7 +481,7 @@ jobs:
           set -euo pipefail
           unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries
+          ./scripts/build-rust-bundle.sh --channel production --target aarch64-apple-darwin --bazel-public-binaries --bazel-hawdb-server
           ./scripts/build-macos.sh --arch arm64 --skip-python
 
       - name: Locate + rename DMG
@@ -619,9 +619,7 @@ jobs:
           set -euo pipefail
           unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
           rm -rf python-standalone rust-backend
-          bazel_flag=--bazel-public-binaries
-          if [[ "$(uname -m)" == arm64 ]]; then bazel_flag=; fi
-          ./scripts/build-rust-bundle.sh --channel production --target x86_64-apple-darwin ${bazel_flag:+"$bazel_flag"}
+          ./scripts/build-rust-bundle.sh --channel production --target x86_64-apple-darwin --bazel-public-binaries --bazel-hawdb-server
           ./scripts/build-macos.sh --arch x86_64 --skip-python
       - name: Locate + rename DMG
         id: locate
@@ -712,10 +710,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
           $protoc = (Get-Command protoc -ErrorAction Stop).Source
           "PROTOC=$protoc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
       - name: Build Rust backend bundle (Windows)
         working-directory: nowledge-graph
-        shell: pwsh
-        run: .\scripts\build-rust-bundle.ps1 -Channel production -Target x86_64-pc-windows-msvc
+        shell: bash
+        env:
+          MSYS2_ARG_CONV_EXCL: "//;--@nmem_server_src//:"
+        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-pc-windows-msvc --bazel-hawdb-server
       - name: Build Tauri (NSIS)
         working-directory: nowledge-graph
         shell: pwsh
@@ -818,7 +823,7 @@ jobs:
           repository-cache: true
       - name: Build Rust backend bundle (Linux x86_64)
         working-directory: nowledge-graph
-        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries
+        run: ./scripts/build-rust-bundle.sh --channel production --target x86_64-unknown-linux-gnu --bazel-public-binaries --bazel-hawdb-server
       - name: Build .deb + .AppImage + .rpm (Tauri native)
         id: locate
         working-directory: nowledge-graph
@@ -852,7 +857,7 @@ jobs:
 
           RPM_DIR=src-tauri/target/release/bundle/rpm
           rm -rf "$RPM_DIR"
-          pnpm run tauri bundle --bundles rpm \
+          pnpm run tauri bundle --bundles rpm --no-binary-patching \
             --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"none","level":null}}}}}'
           mapfile -t rpms < <(find "$RPM_DIR" -name '*.rpm' -type f)
           [[ "${#rpms[@]}" == "1" ]] || { echo "::error::Expected exactly one .rpm"; exit 1; }
