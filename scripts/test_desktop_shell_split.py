@@ -97,6 +97,21 @@ class DesktopShellSplit(unittest.TestCase):
         self.assertNotIn("--config", mygo)
         self.assertIn("pnpm run tauri bundle --bundles rpm --no-binary-patching", tauri)
 
+    def test_every_desktop_build_sets_up_go_only_for_a_mygo_source(self):
+        builds = {"release-nightly.yml": ("build-macos-arm64", "build-macos-x86_64", "build-windows", "build-linux"),
+                  "release-desktop.yml": ("build-macos-arm64", "build-macos-x86_64", "build-windows",
+                                          "build-linux-deb-appimage", "build-windows-vulkan", "build-linux-vulkan")}
+        for workflow, jobs in builds.items():
+            for job in jobs:
+                with self.subTest(workflow=workflow, job=job):
+                    all_steps = steps(workflow, job)
+                    go = all_steps[named(all_steps, "Set up Go (MyGo source only)")]
+                    self.assertEqual(go["if"], "hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''")
+                    self.assertTrue(go["uses"].startswith("actions/setup-go@"))
+                    self.assertEqual(go["with"]["go-version-file"], "nowledge-graph/desktop-shell/go.mod")
+                    node = next(i for i, st in enumerate(all_steps) if str(st.get("uses", "")).startswith("actions/setup-node@"))
+                    self.assertLess(node, all_steps.index(go))
+
 
 if __name__ == "__main__":
     unittest.main()
