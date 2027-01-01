@@ -674,8 +674,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1043,8 +1043,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1336,8 +1336,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -1770,8 +1770,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
 
@@ -2090,8 +2090,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
         with:
@@ -2368,8 +2368,8 @@ jobs:
         if: hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''
         uses: actions/setup-go@v5
         with:
-          go-version-file: nowledge-graph/desktop-shell/go.mod
-          cache-dependency-path: nowledge-graph/desktop-shell/go.sum
+          go-version-file: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.mod' || 'go.mod' }}
+          cache-dependency-path: ${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && 'nowledge-graph/desktop-shell/go.sum' || 'go.sum' }}
 
       - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
 

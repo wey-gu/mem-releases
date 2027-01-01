@@ -108,7 +108,11 @@ class DesktopShellSplit(unittest.TestCase):
                     go = all_steps[named(all_steps, "Set up Go (MyGo source only)")]
                     self.assertEqual(go["if"], "hashFiles('nowledge-graph/scripts/desktop-bundle/cli.mjs') != ''")
                     self.assertTrue(go["uses"].startswith("actions/setup-go@"))
-                    self.assertEqual(go["with"]["go-version-file"], "nowledge-graph/desktop-shell/go.mod")
+                    for key, filename in (("go-version-file", "go.mod"), ("cache-dependency-path", "go.sum")):
+                        # The nested module, when present, shadows the root module.
+                        expected = ("${{ hashFiles('nowledge-graph/desktop-shell/go.mod') != '' && "
+                                    f"'nowledge-graph/desktop-shell/{filename}' || '{filename}' }}}}")
+                        self.assertEqual(go["with"][key], expected)
                     node = next(i for i, st in enumerate(all_steps) if str(st.get("uses", "")).startswith("actions/setup-node@"))
                     self.assertLess(node, all_steps.index(go))
 
