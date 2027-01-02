@@ -29,10 +29,6 @@ jobs:
     env:
       SOURCE_SHA: 2afd03e2159fd62052328367c2e17148c4319e42
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          path: tools
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -41,9 +37,14 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           token: ${{ secrets.MEM_REPO_TOKEN }}
           persist-credentials: false
-          path: source
+      - uses: wey-gu/mem-releases/.github/actions/setup-source-rust@3cac7e1b7a3f8f7fd2fd092667108c8ea32984e6
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: .probe-tools
+          sparse-checkout: scripts/probe-desktop-binaries.sh
+          sparse-checkout-cone-mode: false
       - name: Verify source and initialize Rust dependencies
-        working-directory: source
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           scripts/init-release-rust-submodules.sh --init-desktop-https
@@ -65,38 +66,33 @@ jobs:
       - name: Compile and inspect desktop-shell
         if: "!cancelled() && steps.setup.outcome == 'success'"
         timeout-minutes: 50
-        working-directory: source
         env:
           PROBE_BINARY: desktop-shell
-        run: bash ../tools/scripts/probe-desktop-binaries.sh
+        run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem
         if: "!cancelled() && steps.setup.outcome == 'success'"
         timeout-minutes: 50
-        working-directory: source
         env:
           PROBE_BINARY: nmem
-        run: bash ../tools/scripts/probe-desktop-binaries.sh
+        run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect browse-now
         if: "!cancelled() && steps.setup.outcome == 'success'"
         timeout-minutes: 50
-        working-directory: source
         env:
           PROBE_BINARY: browse-now
-        run: bash ../tools/scripts/probe-desktop-binaries.sh
+        run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem-legacy-graph-reader
         if: "!cancelled() && steps.setup.outcome == 'success'"
         timeout-minutes: 50
-        working-directory: source
         env:
           PROBE_BINARY: nmem-legacy-graph-reader
-        run: bash ../tools/scripts/probe-desktop-binaries.sh
+        run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem-server
         if: "!cancelled() && steps.setup.outcome == 'success'"
         timeout-minutes: 240
-        working-directory: source
         env:
           PROBE_BINARY: nmem-server
-        run: bash ../tools/scripts/probe-desktop-binaries.sh
+        run: bash .probe-tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
     if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe'
     runs-on: windows-2022

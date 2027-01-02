@@ -2174,6 +2174,10 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
                              if step.get("with", {}).get("repository") == "nowledge-co/mem"]
                 if not checkouts:
                     continue
+                if (name, job_name) == ("test-windows-bazel.yml", "desktop-native"):
+                    # The installer reads the source identity at GITHUB_WORKSPACE.
+                    self.assertNotIn("path", steps[checkouts[0]]["with"])
+                    self.assertFalse(steps[checkouts[0]]["with"]["persist-credentials"])
                 consumers += 1
                 setups = [(i, step) for i, step in enumerate(steps)
                           if str(step.get("uses", "")).startswith("wey-gu/mem-releases/.github/actions/setup-source-rust@")]
@@ -2189,7 +2193,7 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
                 for i, step in enumerate(steps):
                     if "rust-cache@" in str(step.get("uses", "")) or "rustup default " in step.get("run", ""):
                         self.assertLess(index, i, (name, job_name))
-        self.assertEqual(consumers, 10)
+        self.assertEqual(consumers, 11)
         self.assertEqual(len(refs), 1, "All source workflows must share the reviewed installer")
         action = yaml.safe_load((ROOT / ".github/actions/setup-source-rust/action.yml").read_text())
         steps = action["runs"]["steps"]
