@@ -19,6 +19,14 @@ build_one() (
   if [[ $RUNNER_OS == macOS && $binary != desktop-shell ]]; then
     args+=(--macos_minimum_os=12.0)
   fi
+  # Cargo build scripts use Bazel's action environment. Point CMake at
+  # Ninja without forwarding the entire runner PATH.
+  if [[ $RUNNER_OS == Windows && ( $binary == nmem-legacy-graph-reader || $binary == nmem-server ) ]]; then
+    local ninja ninja_dir
+    ninja=$(command -v ninja.exe) || { echo "Missing ninja.exe on runner PATH" >&2; exit 1; }
+    ninja_dir=$(cygpath -am "$(dirname "$ninja")") || exit 1
+    args+=("--action_env=CMAKE_PROGRAM_PATH=$ninja_dir")
+  fi
   bazel build "${args[@]}" "$target" || exit 1
   output=$(bazel cquery "${args[@]}" --output=files "$target" | tr -d '\r' |
     awk -F/ -v name="$binary$suffix" '$NF==name {print}') || exit 1

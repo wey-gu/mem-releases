@@ -2170,7 +2170,7 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
         self.assertIn("prepare_docker_builder.py --receipt", admission["run"])
         self.assertLess(native["steps"].index(admission), native["steps"].index(steps[0]))
         for ref, count in (("server-probe", 1), ("linux-server-probe", 1), ("linux-probe", 5),
-                           ("desktop-native-probe", 5), ("main", 0)):
+                           ("desktop-native-probe", 5), ("windows-probe", 5), ("main", 0)):
             context = {"inputs.source_ref": ref, "steps.setup.outcome": "success"}
             self.assertEqual(github_expr(native["if"], context), count > 0)
             self.assertEqual(github_expr(jobs["build-windows-bazel"]["if"], context), count == 0)
