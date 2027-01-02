@@ -6,7 +6,7 @@ name: test-windows-bazel
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Windows source ref, or pinned desktop-native-probe, linux-probe or server-probe
+        description: Windows source ref, or pinned desktop-native-probe, windows-probe, linux-probe or server-probe
         required: true
         type: string
 permissions:
@@ -16,12 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-native:
-    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe' || inputs.source_ref == 'server-probe'
+    if: inputs.source_ref == 'windows-probe' || inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe' || inputs.source_ref == 'server-probe'
     strategy:
       fail-fast: false
       matrix:
         runner: >-
-          ${{ fromJSON(inputs.source_ref == 'server-probe' && '["ubuntu-22.04","macos-15","macos-15-intel"]' ||
+          ${{ fromJSON(inputs.source_ref == 'windows-probe' && '["windows-2022"]' ||
+                      inputs.source_ref == 'server-probe' && '["ubuntu-22.04","macos-15","macos-15-intel"]' ||
                       inputs.source_ref == 'linux-probe' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
@@ -29,7 +30,8 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_SHA: 2afd03e2159fd62052328367c2e17148c4319e42
+      # Windows needs the WebView2 registry fix from Mem #16898.
+      SOURCE_SHA: ${{ matrix.runner == 'windows-2022' && '8085d92771860fc50d1053b09ebdc19f141b489e' || '2afd03e2159fd62052328367c2e17148c4319e42' }}
     steps:
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -102,7 +104,7 @@ jobs:
           SERVER_ONLY: ${{ inputs.source_ref == 'server-probe' }}
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
-    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe' && inputs.source_ref != 'server-probe'
+    if: inputs.source_ref != 'windows-probe' && inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe' && inputs.source_ref != 'server-probe'
     runs-on: windows-2022
     timeout-minutes: 180
     env:
