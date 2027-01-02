@@ -2165,19 +2165,24 @@ class SourcePinnedRustSelectionTest(unittest.TestCase):
         jobs = yaml.safe_load(workflow_text("test-windows-bazel.yml"))["jobs"]
         native = jobs["desktop-native"]
         steps = [step for step in native["steps"] if "PROBE_BINARY" in step.get("env", {})]
-        for ref, count in (("server-probe", 1), ("linux-probe", 5),
+        admission = next(step for step in native["steps"] if step.get("id") == "builder_resources")
+        self.assertEqual(admission["if"], "runner.os == 'Linux'")
+        self.assertIn("prepare_docker_builder.py --receipt", admission["run"])
+        self.assertLess(native["steps"].index(admission), native["steps"].index(steps[0]))
+        for ref, count in (("server-probe", 1), ("linux-server-probe", 1), ("linux-probe", 5),
                            ("desktop-native-probe", 5), ("main", 0)):
             context = {"inputs.source_ref": ref, "steps.setup.outcome": "success"}
             self.assertEqual(github_expr(native["if"], context), count > 0)
             self.assertEqual(github_expr(jobs["build-windows-bazel"]["if"], context), count == 0)
             if not count:
                 continue
+            server_only = github_expr(native["env"]["SERVER_ONLY"], context)
+            self.assertEqual(server_only, count == 1)
+            context["env.SERVER_ONLY"] = str(server_only).lower()
             selected = [step for step in steps
                         if github_expr(step["if"].replace("cancelled()", "false"), context)]
             self.assertEqual(len(selected), count)
             self.assertEqual(selected[-1]["env"]["PROBE_BINARY"], "nmem-server")
-            self.assertEqual(github_expr(selected[-1]["env"]["SERVER_ONLY"], context),
-                             ref == "server-probe")
 
     def test_source_checkout_builders_use_verified_source_channel_before_consumers(self):
         import yaml

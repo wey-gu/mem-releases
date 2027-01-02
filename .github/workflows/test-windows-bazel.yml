@@ -6,7 +6,7 @@ name: test-windows-bazel
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Windows source ref, or pinned desktop-native-probe, linux-probe or server-probe
+        description: Windows source ref, or pinned desktop-native-probe, linux-probe, server-probe or linux-server-probe
         required: true
         type: string
 permissions:
@@ -16,19 +16,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-native:
-    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe' || inputs.source_ref == 'server-probe'
+    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe' || inputs.source_ref == 'server-probe' || inputs.source_ref == 'linux-server-probe'
     strategy:
       fail-fast: false
       matrix:
         runner: >-
           ${{ fromJSON(inputs.source_ref == 'server-probe' && '["ubuntu-22.04","macos-15","macos-15-intel"]' ||
-                      inputs.source_ref == 'linux-probe' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
+                      (inputs.source_ref == 'linux-probe' || inputs.source_ref == 'linux-server-probe') && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     defaults:
       run:
         shell: bash
     env:
+      SERVER_ONLY: ${{ inputs.source_ref == 'server-probe' || inputs.source_ref == 'linux-server-probe' }}
       SOURCE_SHA: 2afd03e2159fd62052328367c2e17148c4319e42
     steps:
       - if: runner.os == 'Windows'
@@ -44,8 +45,21 @@ jobs:
         with:
           persist-credentials: false
           path: .probe-tools
-          sparse-checkout: scripts/probe-desktop-binaries.sh
+          sparse-checkout: |
+            scripts/probe-desktop-binaries.sh
+            scripts/prepare_docker_builder.py
           sparse-checkout-cone-mode: false
+      - name: Admit hosted Linux builder resources
+        if: runner.os == 'Linux'
+        id: builder_resources
+        run: python3 .probe-tools/scripts/prepare_docker_builder.py --receipt "$RUNNER_TEMP/linux-builder-prepared.json"
+      - name: Retain Linux resource measurements before compilation
+        if: always() && steps.builder_resources.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-probe-resources
+          path: ${{ runner.temp }}/linux-builder-prepared.json
+          if-no-files-found: error
       - name: Verify source and initialize Rust dependencies
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -71,25 +85,25 @@ jobs:
       - uses: bazel-contrib/setup-bazel@0.19.0
         id: setup
       - name: Compile and inspect desktop-shell
-        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
+        if: "!cancelled() && env.SERVER_ONLY != 'true' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: desktop-shell
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem
-        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
+        if: "!cancelled() && env.SERVER_ONLY != 'true' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: nmem
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect browse-now
-        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
+        if: "!cancelled() && env.SERVER_ONLY != 'true' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: browse-now
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem-legacy-graph-reader
-        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
+        if: "!cancelled() && env.SERVER_ONLY != 'true' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: nmem-legacy-graph-reader
@@ -99,10 +113,9 @@ jobs:
         timeout-minutes: 320
         env:
           PROBE_BINARY: nmem-server
-          SERVER_ONLY: ${{ inputs.source_ref == 'server-probe' }}
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
-    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe' && inputs.source_ref != 'server-probe'
+    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe' && inputs.source_ref != 'server-probe' && inputs.source_ref != 'linux-server-probe'
     runs-on: windows-2022
     timeout-minutes: 180
     env:
