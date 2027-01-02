@@ -15,7 +15,57 @@ concurrency:
   group: test-windows-bazel-${{ inputs.source_ref }}
   cancel-in-progress: false
 jobs:
+  desktop-native:
+    if: inputs.source_ref == 'desktop-native-probe'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 210
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 2afd03e2159fd62052328367c2e17148c4319e42
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: tools
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          repository: nowledge-co/mem
+          ref: ${{ env.SOURCE_SHA }}
+          token: ${{ secrets.MEM_REPO_TOKEN }}
+          persist-credentials: false
+          path: source
+      - name: Verify source and initialize Rust dependencies
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          scripts/init-release-rust-submodules.sh --init-desktop-https
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build protobuf-compiler libssl-dev clang libclang-dev gcc-12 g++-12 lld libdbus-1-dev
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
+      - if: runner.os == 'macOS'
+        run: brew install cmake ninja protobuf
+      - if: runner.os == 'Windows'
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
+        with:
+          version: 26.x
+          repo-token: ${{ github.token }}
+      - uses: bazel-contrib/setup-bazel@0.19.0
+      - name: Compile and inspect desktop executables
+        working-directory: source
+        run: bash ../tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
+    if: inputs.source_ref != 'desktop-native-probe'
     runs-on: windows-2022
     timeout-minutes: 180
     env:

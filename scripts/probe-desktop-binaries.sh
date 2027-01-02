@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Compile only. No installer, release credentials, native pairing or publication.
+set -euo pipefail
+root=$PWD
+status="$root/integrations/hawdb/workspace_status.sh"
+suffix=
+if [[ "$RUNNER_OS" == Windows ]]; then
+  export MSYS2_ARG_CONV_EXCL='//;@nmem_server_src//'
+  suffix=.exe
+fi
+
+build_one() (
+  local target=$1 binary=$2 profile=release output
+  if [[ $binary == nmem-server ]]; then
+    cd integrations/hawdb
+    if [[ $RUNNER_OS == macOS ]]; then profile=release-macos-server; fi
+  fi
+  local args=(--config="$profile" --remote_cache= --workspace_status_command="$status")
+  if [[ $RUNNER_OS == macOS && $binary != desktop-shell ]]; then
+    args+=(--macos_minimum_os=12.0)
+  fi
+  bazel build "${args[@]}" "$target" || exit 1
+  output=$(bazel cquery "${args[@]}" --output=files "$target" | tr -d '\r' |
+    awk -F/ -v name="$binary$suffix" '$NF==name {print}') || exit 1
+  [[ -n $output && -s $output && -x $output ]] || {
+    echo "No unique executable for $target: $output" >&2
+    exit 1
+  }
+  file "$output" || exit 1
+  openssl dgst -sha256 "$output" || exit 1
+)
+
+failed=0
+probe() {
+  echo "::group::$2"
+  if build_one "$1" "$2"; then
+    echo "- PASS $2" >> "$GITHUB_STEP_SUMMARY"
+  else
+    echo "- FAIL $2" >> "$GITHUB_STEP_SUMMARY"
+    failed=1
+  fi
+  echo "::endgroup::"
+}
+probe //nowledge-graph/desktop-shell:desktop-shell desktop-shell
+probe //nmem-rs/crates/nmem-cli:nmem_cli_bin nmem
+probe //nmem-rs/crates/nmem-browse:browse_now_bin browse-now
+probe //tools/nmem-legacy-reader/reader:nmem-legacy-graph-reader nmem-legacy-graph-reader
+bazel shutdown
+probe @nmem_server_src//:nmem_server_hawdb_nightly_bin nmem-server
+exit "$failed"
