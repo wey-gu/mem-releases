@@ -30,8 +30,13 @@ build_one() (
   openssl dgst -sha256 "$output" || exit 1
 )
 
+case "${PROBE_BINARY:-}" in
+  ""|desktop-shell|nmem|browse-now|nmem-legacy-graph-reader|nmem-server) ;;
+  *) exit 2 ;;
+esac
 failed=0
 probe() {
+  if [[ -n ${PROBE_BINARY:-} && $2 != "$PROBE_BINARY" ]]; then return 0; fi
   echo "::group::$2"
   if build_one "$1" "$2"; then
     echo "- PASS $2" >> "$GITHUB_STEP_SUMMARY"
@@ -45,6 +50,6 @@ probe //nowledge-graph/desktop-shell:desktop-shell desktop-shell
 probe //nmem-rs/crates/nmem-cli:nmem_cli_bin nmem
 probe //nmem-rs/crates/nmem-browse:browse_now_bin browse-now
 probe //tools/nmem-legacy-reader/reader:nmem-legacy-graph-reader nmem-legacy-graph-reader
-bazel shutdown
+if [[ -z ${PROBE_BINARY:-} || $PROBE_BINARY == nmem-server ]]; then bazel shutdown; fi
 probe @nmem_server_src//:nmem_server_hawdb_nightly_bin nmem-server
 exit "$failed"

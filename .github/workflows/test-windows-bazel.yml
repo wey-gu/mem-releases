@@ -16,13 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-native:
-    if: inputs.source_ref == 'desktop-native-probe'
+    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe'
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
+        runner: ${{ fromJSON(inputs.source_ref == 'linux-probe' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 210
+    timeout-minutes: 350
     defaults:
       run:
         shell: bash
@@ -61,11 +61,44 @@ jobs:
           version: 26.x
           repo-token: ${{ github.token }}
       - uses: bazel-contrib/setup-bazel@0.19.0
-      - name: Compile and inspect desktop executables
+        id: setup
+      - name: Compile and inspect desktop-shell
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        timeout-minutes: 50
         working-directory: source
+        env:
+          PROBE_BINARY: desktop-shell
+        run: bash ../tools/scripts/probe-desktop-binaries.sh
+      - name: Compile and inspect nmem
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        timeout-minutes: 50
+        working-directory: source
+        env:
+          PROBE_BINARY: nmem
+        run: bash ../tools/scripts/probe-desktop-binaries.sh
+      - name: Compile and inspect browse-now
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        timeout-minutes: 50
+        working-directory: source
+        env:
+          PROBE_BINARY: browse-now
+        run: bash ../tools/scripts/probe-desktop-binaries.sh
+      - name: Compile and inspect nmem-legacy-graph-reader
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        timeout-minutes: 50
+        working-directory: source
+        env:
+          PROBE_BINARY: nmem-legacy-graph-reader
+        run: bash ../tools/scripts/probe-desktop-binaries.sh
+      - name: Compile and inspect nmem-server
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        timeout-minutes: 240
+        working-directory: source
+        env:
+          PROBE_BINARY: nmem-server
         run: bash ../tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
-    if: inputs.source_ref != 'desktop-native-probe'
+    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe'
     runs-on: windows-2022
     timeout-minutes: 180
     env:
