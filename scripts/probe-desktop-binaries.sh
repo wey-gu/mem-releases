@@ -34,6 +34,27 @@ case "${PROBE_BINARY:-}" in
   ""|desktop-shell|nmem|browse-now|nmem-legacy-graph-reader|nmem-server) ;;
   *) exit 2 ;;
 esac
+# Sample only compiler counters, not command lines or environment variables.
+monitor_server() {
+  local sleeper=""
+  trap 'kill "$sleeper" 2>/dev/null || true; exit 0' TERM
+  while true; do
+    date -u
+    df -Pk . | tail -1
+    if [[ $RUNNER_OS == macOS ]]; then
+      sysctl vm.swapusage
+      vm_stat | grep -E 'Pages free|Pages occupied by compressor|Swapins|Swapouts'
+    else
+      grep -E '^(MemAvailable|SwapFree):' /proc/meminfo
+    fi
+    ps -Ao pid=,pcpu=,rss=,time=,comm= |
+      awk '$NF ~ /(^|\/)rustc$/ {print "rustc pid=" $1, "cpu%=" $2, "rss_KiB=" $3, "cpu_time=" $4}'
+    sleep 60 &
+    sleeper=$!
+    wait "$sleeper"
+  done
+}
+
 failed=0
 probe() {
   if [[ -n ${PROBE_BINARY:-} && $2 != "$PROBE_BINARY" ]]; then return 0; fi
@@ -50,6 +71,13 @@ probe //nowledge-graph/desktop-shell:desktop-shell desktop-shell
 probe //nmem-rs/crates/nmem-cli:nmem_cli_bin nmem
 probe //nmem-rs/crates/nmem-browse:browse_now_bin browse-now
 probe //tools/nmem-legacy-reader/reader:nmem-legacy-graph-reader nmem-legacy-graph-reader
-if [[ -z ${PROBE_BINARY:-} || $PROBE_BINARY == nmem-server ]]; then bazel shutdown; fi
+if [[ ${SERVER_ONLY:-false} == true ]]; then
+  [[ ${PROBE_BINARY:-} == nmem-server ]] || exit 2
+  (set +e; monitor_server) &
+  monitor_pid=$!
+  trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" || true' EXIT
+elif [[ -z ${PROBE_BINARY:-} || $PROBE_BINARY == nmem-server ]]; then
+  bazel shutdown
+fi
 probe @nmem_server_src//:nmem_server_hawdb_nightly_bin nmem-server
 exit "$failed"

@@ -6,7 +6,7 @@ name: test-windows-bazel
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Exact nowledge-co/mem SHA or ref to test
+        description: Windows source ref, or pinned desktop-native-probe, linux-probe or server-probe
         required: true
         type: string
 permissions:
@@ -16,11 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-native:
-    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe'
+    if: inputs.source_ref == 'desktop-native-probe' || inputs.source_ref == 'linux-probe' || inputs.source_ref == 'server-probe'
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.source_ref == 'linux-probe' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
+        runner: >-
+          ${{ fromJSON(inputs.source_ref == 'server-probe' && '["ubuntu-22.04","macos-15","macos-15-intel"]' ||
+                      inputs.source_ref == 'linux-probe' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022","macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     defaults:
@@ -54,9 +56,14 @@ jobs:
           sudo apt-get install -y ninja-build protobuf-compiler libssl-dev clang libclang-dev gcc-12 g++-12 lld libdbus-1-dev
           sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' && inputs.source_ref != 'server-probe'
         run: brew install cmake ninja protobuf
-      - if: runner.os == 'Windows'
+      # Intel Homebrew built protobuf dependencies from source for 42 minutes.
+      - if: runner.os == 'macOS' && inputs.source_ref == 'server-probe'
+        run: |
+          cmake --version
+          ninja --version
+      - if: runner.os == 'Windows' || (runner.os == 'macOS' && inputs.source_ref == 'server-probe')
         uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
         with:
           version: 26.x
@@ -64,37 +71,38 @@ jobs:
       - uses: bazel-contrib/setup-bazel@0.19.0
         id: setup
       - name: Compile and inspect desktop-shell
-        if: "!cancelled() && steps.setup.outcome == 'success'"
+        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: desktop-shell
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem
-        if: "!cancelled() && steps.setup.outcome == 'success'"
+        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: nmem
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect browse-now
-        if: "!cancelled() && steps.setup.outcome == 'success'"
+        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: browse-now
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem-legacy-graph-reader
-        if: "!cancelled() && steps.setup.outcome == 'success'"
+        if: "!cancelled() && inputs.source_ref != 'server-probe' && steps.setup.outcome == 'success'"
         timeout-minutes: 50
         env:
           PROBE_BINARY: nmem-legacy-graph-reader
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
       - name: Compile and inspect nmem-server
         if: "!cancelled() && steps.setup.outcome == 'success'"
-        timeout-minutes: 240
+        timeout-minutes: 320
         env:
           PROBE_BINARY: nmem-server
+          SERVER_ONLY: ${{ inputs.source_ref == 'server-probe' }}
         run: bash .probe-tools/scripts/probe-desktop-binaries.sh
   build-windows-bazel:
-    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe'
+    if: inputs.source_ref != 'desktop-native-probe' && inputs.source_ref != 'linux-probe' && inputs.source_ref != 'server-probe'
     runs-on: windows-2022
     timeout-minutes: 180
     env:
